@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Claude</string>
+    <string name="assistant_channel_name">Assistente Claude</string>
+</resources>

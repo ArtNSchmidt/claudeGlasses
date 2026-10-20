@@ -1,0 +1,232 @@
+# Claude nos Ray-Ban Meta
+
+Um app Android que coloca o Claude dentro dos seus óculos. Você diz
+**"Hey Meta, start Claude"**, faz a pergunta, e a resposta sai pelos alto-falantes das hastes.
+
+```
+"Hey Meta, start Claude"          Meta AI abre este app
+         ↓
+  ASR roda nos óculos             Speech capability → texto
+         ↓
+  (se a pergunta for visual)      foto da câmera dos óculos
+         ↓
+  Messages API                    claude-opus-5, streaming
+         ↓
+  TTS do Android → A2DP           você ouve nas hastes
+         ↓
+  janela de 25s para follow-up    "e quanto custa?" funciona
+```
+
+## O que isso é e o que não é
+
+**Não substitui o Meta AI.** Não existe API para trocar o assistente dos óculos. O que o
+Device Access Toolkit permite é um app *ao lado* dele, que a Meta AI abre por voz e que tem
+acesso direto ao microfone, à câmera e aos alto-falantes.
+
+Na prática a diferença é pequena: você diz uma frase a mais no começo e, a partir daí, está
+falando com o Claude.
+
+**Limitações que não dá para contornar:**
+
+| Limite | Consequência |
+|---|---|
+| Speech e Voice Invocations são **dev/beta only** | Não dá para publicar na Play Store. Roda no *seu* telefone, via release channel de desenvolvimento. |
+| A invocação não carrega o que você falou | "Hey Meta, start Claude" só abre o app. A pergunta vem depois, pelo ASR. Dois passos, não um. |
+| Um Web App em primeiro plano tem prioridade | Se houver um Web App aberto nos óculos, a Meta AI responde nele e não abre este app. |
+| Microfone fica aberto por tempo limitado | Depois de 25s sem fala, o app dorme. Proposital: microfone sempre aberto mandaria toda conversa ambiente para a API e torraria a bateria. |
+
+---
+
+## Parte 1 — Wearables Developer Center
+
+Você nunca mexeu nisso, então vamos do zero. Tudo em
+<https://wearables.developer.meta.com/>.
+
+1. **Crie a conta** e faça login com a mesma conta Meta que está nos seus óculos.
+2. **Registre uma organização.** Pode ser você mesmo como pessoa física; é só o guarda-chuva
+   dos projetos.
+3. **Crie um projeto.** Esse projeto é o "app" do ponto de vista da Meta.
+4. **Adicione a configuração de app mobile** e informe o package name:
+
+   ```
+   com.arturschmidt.claudeglasses
+   ```
+
+   Tem que bater exatamente com o `applicationId` em `app/build.gradle.kts`.
+
+5. **Configure o nome do app.** Este é o detalhe mais importante e o mais fácil de errar:
+   **o nome que você digitar aqui vira a palavra-chave da invocação de voz.** Se puser
+   "Claude", a frase é "Hey Meta, start Claude".
+
+   Escolha algo foneticamente claro para o idioma dos seus óculos. Se o ASR estiver em
+   português, "Claude" às vezes sai como "cloud" ou "claud" — se a invocação não pegar,
+   volte aqui e teste um nome mais distinto antes de culpar o código.
+
+6. **Habilite as permissões** de que o app precisa: **Camera** e **Microphone**.
+   Voice Invocation não tem toggle próprio — ela entra sozinha quando você criar a versão.
+7. **Crie uma nova versão** do integration. Sem isso as permissões não valem.
+8. **Configure um release channel de desenvolvimento** e adicione você mesmo como test user.
+
+Se a invocação de voz continuar não funcionando depois disso, o suporte da Meta consegue
+verificar se a permissão Voice Invocation realmente está na sua versão — tenha em mãos o
+Wearables Application ID.
+
+Docs oficiais: [permissões e registro](https://wearables.developer.meta.com/docs/develop/dat/permissions-requests/),
+[gerenciar projetos](https://wearables.developer.meta.com/docs/develop/dat/manage-projects/),
+[release channels](https://wearables.developer.meta.com/docs/develop/dat/set-up-release-channels/).
+
+## Parte 2 — Developer Mode no app Meta AI
+
+No telefone, no app **Meta AI**, ative o **Developer Mode**.
+
+Com ele ligado, a atestação do app é ignorada — por isso `mwdat_application_id` e
+`mwdat_client_token` podem ficar em `0`. Sem ele, o registro falha.
+
+## Parte 3 — Chave da API
+
+```bash
+cp local.properties.example local.properties
+```
+
+Preencha:
+
+```properties
+sdk.dir=C:/Users/artur/AppData/Local/Android/Sdk
+anthropic_api_key=sk-ant-...
+mwdat_application_id=0
+mwdat_client_token=0
+```
+
+A chave sai de <https://console.anthropic.com/settings/keys>.
+
+> **Sobre a chave no APK.** Ela é compilada dentro do app. Para um build pessoal no seu
+> próprio telefone isso é aceitável; qualquer um com o APK extrai a chave. Se você for
+> passar o app para outra pessoa, troque `ClaudeClient` por chamadas a um proxy seu que
+> guarde a chave no servidor.
+
+## Parte 4 — Build
+
+```bash
+./gradlew :app:installDebug
+```
+
+Requer JDK 17+ (o JBR que vem com o Android Studio serve). O projeto usa
+**AGP 8.11.1 com Gradle 8.14.6** — esse par importa: Gradle 9.6+ removeu uma API interna da
+qual o AGP 8.x depende, e o build falha na hora.
+
+**Sobre o tamanho.** O APK debug tem ~137 MB, quase tudo dex do SDK Java da Anthropic, que
+não é minificado em debug. Instala e roda normalmente. O build release passa pelo R8 e cai
+para ~31 MB:
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+Esse APK sai sem assinatura. Para instalar no telefone você precisa de uma signing config —
+no dia a dia o debug resolve, e só vale assinar se o tamanho ou a performance de inicialização
+incomodarem.
+
+## Parte 5 — Primeiro uso
+
+1. Abra o app no telefone. Toque em **Conectar** — isso abre o fluxo de registro no app
+   Meta AI. Volte quando terminar; o estado deve virar `REGISTERED`.
+2. Toque em **Acordar**. Se faltar permissão de microfone ou câmera, aparece um cartão com
+   o botão para conceder (o fluxo acontece dentro do app Meta AI).
+3. Teste pelo telefone primeiro: com o estado em **Ouvindo**, fale e veja o texto parcial
+   aparecer na tela. Isso prova que o ASR dos óculos está chegando.
+4. Agora sem tocar em nada: **"Hey Meta, start Claude"**, espere o app acordar, e pergunte.
+
+### Frases que acionam a câmera
+
+Perguntas visuais tiram uma foto antes de perguntar ao Claude. Os gatilhos estão em
+`VISION_CUES` no `AssistantEngine`:
+
+> "o que estou vendo", "o que é isso", "olha isso", "descreve", "leia isso",
+> "o que está escrito", "na minha frente", ...
+
+### Como encerrar
+
+Diga "obrigado", "valeu", "tchau", "chega" ou "pode parar" — o app dorme na hora. Ou espere
+25 segundos em silêncio.
+
+---
+
+## Arquitetura
+
+```
+ClaudeGlassesApp          Wearables.initialize + sobe o stream de wake phrase
+  └── AssistantEngine     máquina de estados: IDLE → CONNECTING → LISTENING → THINKING → SPEAKING
+        ├── WearablesController     ciclo de vida da DeviceSession
+        ├── SpeechController        ASR + endpointing (junta finais, dispara após silêncio)
+        ├── EyesController          foto sob demanda (Camera + Photo reaproveitados)
+        ├── Speaker                 TTS via A2DP + barge-in
+        ├── SentenceChunker         quebra o stream em frases faláveis
+        └── ClaudeClient            Messages API (SDK Java oficial)
+              └── Conversation      histórico, 12 turnos
+AssistantService          foreground service: mantém a sessão viva com o telefone no bolso
+```
+
+**Decisões que valem saber:**
+
+- **Streaming + frase a frase.** A primeira frase já está tocando enquanto o Claude ainda
+  escreve a terceira. É o que faz parecer rápido.
+- **Mute durante a fala.** O microfone dos óculos escuta os alto-falantes dos óculos. Sem
+  silenciar o ASR enquanto o Claude fala, o app transcreve e responde a si mesmo.
+- **Nunca mexe em `AudioManager.setMode`.** Forçar `MODE_IN_COMMUNICATION` ativa HFP, e
+  HFP e A2DP são mutuamente exclusivos — a resposta cairia para mono 16 kHz.
+- **Endpointing por silêncio, não por `isFinal`.** O SDK marca final a cada pausa; uma
+  pergunta falada costuma vir em vários pedaços. O dispatch espera 1,1s de silêncio real.
+- **Camera e Photo ficam vivos entre capturas.** `Photo` é terminal depois de `stop()`, e
+  recriar exigiria remover e re-adicionar a Camera — segundos a cada pergunta visual.
+
+## O que ajustar
+
+| Quero | Onde |
+|---|---|
+| Respostas mais longas / mais profundas | `ClaudeClient`: `MAX_TOKENS`, `OutputConfig.Effort` (hoje `LOW`, por latência) |
+| Mudar a personalidade / o idioma | `SystemPrompt.VOICE` |
+| Janela de follow-up maior | `AssistantEngine.FOLLOW_UP_WINDOW_MS` |
+| Esperar mais antes de responder | `SpeechController.SILENCE_MS` |
+| Mais memória de conversa | `Conversation(maxTurns = ...)` |
+| Foto em resolução maior | `EyesController`: `PhotoResolution.LARGE` ou `FULL` |
+| Voz em outro idioma | `Speaker.VOICE_LOCALE` |
+
+### Ligar as ferramentas
+
+`ToolRegistry` já está completo, só desligado. Em `AssistantEngine`:
+
+```kotlin
+ClaudeClient(BuildConfig.ANTHROPIC_API_KEY, ToolRegistry(enabled = true))
+```
+
+Implemente `LocalTool` e acrescente em `ToolRegistry.defaults()`. Já tem `hora_atual` como
+exemplo.
+
+**O custo:** ligar ferramentas tira todas as requisições do caminho de streaming e põe no
+loop de tool use, que precisa da resposta inteira antes de saber se o Claude quer chamar
+algo. Você perde a reprodução frase a frase. Só vale quando uma ferramenta justifica a
+espera.
+
+## Custos
+
+`claude-opus-5` a US$ 5 / MTok de entrada e US$ 25 / MTok de saída. Uma pergunta falada
+típica com resposta curta fica na casa de poucos centavos de dólar; perguntas com foto
+custam mais, porque a imagem entra como tokens de entrada. O system prompt usa cache, então
+não é recobrado a cada turno da mesma conversa.
+
+Se quiser baratear, `claude-sonnet-5` é a troca óbvia — mude `MODEL` em `ClaudeClient`.
+
+## Quando não funcionar
+
+| Sintoma | Causa provável |
+|---|---|
+| "Hey Meta, start Claude" não abre nada | Nome do app no Dev Center diferente do que você fala; versão não criada; ou Web App em primeiro plano nos óculos |
+| Estado trava em `CONNECTING` | Óculos desconectados, dobrados, ou fora do Bluetooth |
+| Registro não completa | Developer Mode desligado no app Meta AI |
+| Ouço a resposta no telefone, não nos óculos | Óculos não são a saída de mídia ativa. `Speaker.isRoutedToBluetooth()` existe para checar |
+| O app responde a si mesmo | O mute durante a fala falhou — veja `SpeechController.setMuted` |
+| `SESSION_IDLE` ao adicionar capability | Capability adicionada antes de `DeviceSessionState.STARTED` |
+
+Para diagnóstico ao vivo, a skill `mwdat-android:live-debugging-mcp` do repositório do SDK
+([facebook/meta-wearables-dat-android](https://github.com/facebook/meta-wearables-dat-android))
+conecta no dispositivo e inspeciona sessões, streams e permissões.

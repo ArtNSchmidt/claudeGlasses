@@ -1,0 +1,148 @@
+package com.arturschmidt.claudeglasses.wearables
+
+import android.util.Log
+import com.meta.wearable.dat.core.session.DeviceSession
+import com.meta.wearable.dat.speech.Speech
+import com.meta.wearable.dat.speech.addSpeech
+import com.meta.wearable.dat.speech.removeSpeech
+import com.meta.wearable.dat.speech.types.SpeechState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+
+/**
+ * On-glasses speech recognition, reduced to one signal the assistant can act on: a finished
+ * question.
+ *
+ * The SDK marks an utterance final as soon as the wearer pauses, but a spoken question often
+ * arrives as several of those ("Me lembra" ... "de comprar cafe" ...). So finals are accumulated
+ * and dispatched only after [SILENCE_MS] of real quiet, which is what separates "still talking"
+ * from "done".
+ */
+class SpeechController(private val scope: CoroutineScope) {
+
+  private val _state = MutableStateFlow(SpeechState.STOPPED)
+  val state: StateFlow<SpeechState> = _state.asStateFlow()
+
+  private val _partial = MutableStateFlow("")
+  /** Live, still-changing text. Drives the phone UI and the barge-in check. */
+  val partial: StateFlow<String> = _partial.asStateFlow()
+
+  private val _utterances = MutableSharedFlow<String>(extraBufferCapacity = 4)
+  /** Complete questions, one per emission. */
+  val utterances: SharedFlow<String> = _utterances.asSharedFlow()
+
+  private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
+  val errors: SharedFlow<String> = _errors.asSharedFlow()
+
+  private var speech: Speech? = null
+  private val jobs = mutableListOf<Job>()
+
+  private val finals = StringBuilder()
+  private var endpointJob: Job? = null
+
+  @Volatile private var muted = false
+
+  /** True once the glasses are listening. Safe to call repeatedly. */
+  suspend fun attach(session: DeviceSession): Boolean {
+    if (speech != null) return true
+
+    val attached =
+        session
+            .addSpeech()
+            .fold(
+                onSuccess = { it },
+                onFailure = { error, _ ->
+                  report("Nao consegui ativar o reconhecimento de voz: " + error.description)
+                  null
+                }) ?: return false
+
+    // Collectors go up before start() so the first utterance is not lost.
+    jobs +=
+        scope.launch {
+          attached.transcriptions.filterNotNull().collect { result ->
+            onResult(result.text, result.isFinal)
+          }
+        }
+    jobs += scope.launch { attached.state.collect { _state.value = it } }
+    jobs += scope.launch { attached.errors.collect { error -> error?.let { report(it.description) } } }
+
+    speech = attached
+    attached.start().onFailure { error, _ ->
+      report("O reconhecimento de voz nao iniciou: " + error.description)
+    }
+    return true
+  }
+
+  /**
+   * Stops feeding transcripts to the assistant without tearing the capability down.
+   *
+   * Used while Claude is speaking: the glasses microphone hears the glasses speakers, and without
+   * this the assistant would transcribe and then answer its own reply.
+   */
+  fun setMuted(value: Boolean) {
+    muted = value
+    if (value) {
+      endpointJob?.cancel()
+      finals.setLength(0)
+      _partial.value = ""
+    }
+  }
+
+  fun detach(session: DeviceSession) {
+    endpointJob?.cancel()
+    endpointJob = null
+    jobs.forEach { it.cancel() }
+    jobs.clear()
+    speech?.stop()
+    speech = null
+    runCatching { session.removeSpeech() }.onFailure { Log.w(TAG, "removeSpeech failed", it) }
+    finals.setLength(0)
+    _partial.value = ""
+    _state.value = SpeechState.STOPPED
+  }
+
+  private fun onResult(text: String, isFinal: Boolean) {
+    if (muted || text.isBlank()) return
+    if (isFinal) {
+      finals.append(text.trim()).append(" ")
+      _partial.value = ""
+    } else {
+      _partial.value = text
+    }
+    restartEndpointTimer()
+  }
+
+  /** Any new speech pushes the dispatch deadline out; silence lets it fire. */
+  private fun restartEndpointTimer() {
+    endpointJob?.cancel()
+    endpointJob =
+        scope.launch {
+          delay(SILENCE_MS)
+          // Fall back to the last partial: on a timeout the glasses sometimes never mark an
+          // utterance final, and dropping it would look like the assistant ignored you.
+          val question = finals.toString().trim().ifEmpty { _partial.value.trim() }
+          finals.setLength(0)
+          _partial.value = ""
+          if (question.isNotEmpty()) _utterances.emit(question)
+        }
+  }
+
+  private fun report(message: String) {
+    Log.w(TAG, message)
+    _errors.tryEmit(message)
+  }
+
+  private companion object {
+    const val TAG = "SpeechController"
+    const val SILENCE_MS = 1_100L
+  }
+}

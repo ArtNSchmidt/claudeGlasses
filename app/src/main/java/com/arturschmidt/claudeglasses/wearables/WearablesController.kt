@@ -1,0 +1,133 @@
+package com.arturschmidt.claudeglasses.wearables
+
+import android.app.Activity
+import android.util.Log
+import com.meta.wearable.dat.core.Wearables
+import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
+import com.meta.wearable.dat.core.session.DeviceSession
+import com.meta.wearable.dat.core.session.DeviceSessionState
+import com.meta.wearable.dat.core.types.Permission
+import com.meta.wearable.dat.core.types.PermissionStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Owns the one [DeviceSession] the assistant talks through. */
+class WearablesController(private val scope: CoroutineScope) {
+
+  private val _session = MutableStateFlow<DeviceSession?>(null)
+  val session: StateFlow<DeviceSession?> = _session.asStateFlow()
+
+  private val _sessionState = MutableStateFlow(DeviceSessionState.STOPPED)
+  val sessionState: StateFlow<DeviceSessionState> = _sessionState.asStateFlow()
+
+  private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+  val errors: SharedFlow<String> = _errors.asSharedFlow()
+
+  val registrationState = Wearables.registrationState
+  val devices = Wearables.devices
+
+  private val lock = Mutex()
+  private var watchers = mutableListOf<Job>()
+
+  fun startRegistration(activity: Activity) = Wearables.startRegistration(activity)
+
+  fun startUnregistration(activity: Activity) = Wearables.startUnregistration(activity)
+
+  suspend fun isGranted(permission: Permission): Boolean =
+      Wearables.checkPermissionStatus(permission)
+          .fold(
+              onSuccess = { it == PermissionStatus.Granted },
+              onFailure = { error, _ ->
+                Log.w(TAG, "checkPermissionStatus($permission): ${error.description}")
+                false
+              })
+
+  /**
+   * Returns a session in [DeviceSessionState.STARTED], creating one if needed.
+   *
+   * A STOPPED session is terminal, so this replaces it rather than trying to restart it.
+   */
+  suspend fun awaitStartedSession(): DeviceSession? =
+      lock.withLock {
+        val existing = _session.value
+        if (existing != null && _sessionState.value == DeviceSessionState.STARTED) {
+          return@withLock existing
+        }
+        if (existing != null) {
+          teardown(existing)
+        }
+
+        val created =
+            Wearables.createSession(AutoDeviceSelector())
+                .fold(
+                    onSuccess = { it },
+                    onFailure = { error, _ ->
+                      report("Não consegui criar a sessão: ${error.description}")
+                      null
+                    }) ?: return@withLock null
+
+        // Subscribe before start() so no transition is missed; start() is fire-and-forget and
+        // reports its own failures through session.errors.
+        watchers +=
+            scope.launch {
+              created.state.collect { state ->
+                _sessionState.value = state
+                if (state == DeviceSessionState.STOPPED && _session.value === created) {
+                  _session.value = null
+                }
+              }
+            }
+        watchers +=
+            scope.launch {
+              created.errors.collect { error -> report(error.description) }
+            }
+
+        _session.value = created
+        created.start()
+
+        val started =
+            withTimeoutOrNull(SESSION_TIMEOUT_MS) {
+              created.state.first { it == DeviceSessionState.STARTED }
+            }
+        if (started == null) {
+          report("Os óculos não responderam. Estão conectados e desdobrados?")
+          return@withLock null
+        }
+        created
+      }
+
+  suspend fun stopSession() =
+      lock.withLock {
+        _session.value?.let { teardown(it) }
+        Unit
+      }
+
+  private fun teardown(session: DeviceSession) {
+    watchers.forEach { it.cancel() }
+    watchers = mutableListOf()
+    session.stop()
+    _session.value = null
+    _sessionState.value = DeviceSessionState.STOPPED
+  }
+
+  private fun report(message: String) {
+    Log.w(TAG, message)
+    _errors.tryEmit(message)
+  }
+
+  private companion object {
+    const val TAG = "WearablesController"
+    const val SESSION_TIMEOUT_MS = 20_000L
+  }
+}

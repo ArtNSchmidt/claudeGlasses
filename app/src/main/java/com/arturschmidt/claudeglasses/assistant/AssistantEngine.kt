@@ -1,0 +1,327 @@
+package com.arturschmidt.claudeglasses.assistant
+
+import android.content.Context
+import android.util.Base64
+import android.util.Log
+import com.arturschmidt.claudeglasses.BuildConfig
+import com.arturschmidt.claudeglasses.audio.SentenceChunker
+import com.arturschmidt.claudeglasses.audio.Speaker
+import com.arturschmidt.claudeglasses.claude.ClaudeClient
+import com.arturschmidt.claudeglasses.claude.Conversation
+import com.arturschmidt.claudeglasses.claude.ToolRegistry
+import com.arturschmidt.claudeglasses.wearables.EyesController
+import com.arturschmidt.claudeglasses.wearables.SpeechController
+import com.arturschmidt.claudeglasses.wearables.VoiceInvocationController
+import com.arturschmidt.claudeglasses.wearables.WearablesController
+import com.meta.wearable.dat.core.types.Permission
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Where the assistant is in a turn. Drives both the phone UI and what input is accepted. */
+enum class AssistantPhase {
+  /** Not listening. The wearer has to say the wake phrase again. */
+  IDLE,
+  /** Bringing the session and the glasses microphone up. */
+  CONNECTING,
+  /** Microphone live, waiting for a question. */
+  LISTENING,
+  /** Question sent, reply not started. */
+  THINKING,
+  /** Reply playing through the glasses speakers. */
+  SPEAKING,
+}
+
+/** One line of the on-phone transcript. */
+data class Exchange(val fromWearer: Boolean, val text: String, val sawPhoto: Boolean = false)
+
+/**
+ * The assistant itself: wake phrase in, spoken answer out.
+ *
+ * Lives for the life of the process rather than the Activity, because the whole point is to work
+ * with the phone in a pocket and the screen off.
+ */
+class AssistantEngine(private val appContext: Context) {
+
+  private val scope = CoroutineScope(SupervisorJob())
+
+  private val wearables = WearablesController(scope)
+  private val speech = SpeechController(scope)
+  private val eyes = EyesController(scope)
+  private val speaker = Speaker(appContext)
+  private val conversation = Conversation()
+  // Lazy so a missing key surfaces as a spoken error on the first question rather than as a
+  // crash at process start, when nobody is looking at the phone.
+  private val claude by lazy {
+    check(BuildConfig.ANTHROPIC_API_KEY.isNotBlank()) {
+      "anthropic_api_key nao esta em local.properties"
+    }
+    ClaudeClient(BuildConfig.ANTHROPIC_API_KEY, ToolRegistry(enabled = false))
+  }
+
+  private val voice = VoiceInvocationController(scope) { wake() }
+
+  private val _phase = MutableStateFlow(AssistantPhase.IDLE)
+  val phase: StateFlow<AssistantPhase> = _phase.asStateFlow()
+
+  private val _transcript = MutableStateFlow<List<Exchange>>(emptyList())
+  val transcript: StateFlow<List<Exchange>> = _transcript.asStateFlow()
+
+  private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+  val errors: SharedFlow<String> = _errors.asSharedFlow()
+
+  private val _missingPermission = MutableStateFlow<Permission?>(null)
+  /** Set when a turn could not run for want of a Meta AI permission. The UI prompts for it. */
+  val missingPermission: StateFlow<Permission?> = _missingPermission.asStateFlow()
+
+  val registrationState = wearables.registrationState
+  val devices = wearables.devices
+  val sessionState = wearables.sessionState
+  val partialTranscript = speech.partial
+
+  private var turnJob: Job? = null
+  private var sleepJob: Job? = null
+
+  init {
+    scope.launch { speech.utterances.collect { onQuestion(it) } }
+    scope.launch { speech.errors.collect { _errors.emit(it) } }
+    scope.launch { wearables.errors.collect { _errors.emit(it) } }
+  }
+
+  /** Call once the SDK is initialized. Safe to call again. */
+  fun listenForWakePhrase() = voice.start()
+
+  fun startRegistration(activity: android.app.Activity) = wearables.startRegistration(activity)
+
+  fun onPermissionGranted(permission: Permission) {
+    if (_missingPermission.value == permission) _missingPermission.value = null
+  }
+
+  /**
+   * Wakes the assistant: from the wake phrase, or from the button on the phone.
+   *
+   * Starting the foreground service here is allowed because every caller runs with the app in the
+   * foreground - a voice invocation foregrounds the Activity before the stream delivers it.
+   */
+  fun wake() {
+    sleepJob?.cancel()
+
+    // Barge-in: the wearer talking over a reply means they want the next thing, not this one.
+    if (_phase.value == AssistantPhase.SPEAKING || _phase.value == AssistantPhase.THINKING) {
+      turnJob?.cancel()
+      speaker.stop()
+    }
+    if (_phase.value == AssistantPhase.CONNECTING || _phase.value == AssistantPhase.LISTENING) {
+      return
+    }
+
+    AssistantService.start(appContext)
+    scope.launch {
+      _phase.value = AssistantPhase.CONNECTING
+      if (!wearables.isGranted(Permission.MICROPHONE)) {
+        _missingPermission.value = Permission.MICROPHONE
+        _errors.emit("Falta a permissao de microfone no app Meta AI.")
+        _phase.value = AssistantPhase.IDLE
+        return@launch
+      }
+
+      val session = wearables.awaitStartedSession()
+      if (session == null) {
+        _phase.value = AssistantPhase.IDLE
+        return@launch
+      }
+
+      speaker.warmUp()
+      if (!speech.attach(session)) {
+        _phase.value = AssistantPhase.IDLE
+        return@launch
+      }
+
+      speech.setMuted(false)
+      _phase.value = AssistantPhase.LISTENING
+      armSleepTimer()
+    }
+  }
+
+  /** Stops listening and lets the session go. The wake phrase brings it all back. */
+  fun sleep() {
+    sleepJob?.cancel()
+    turnJob?.cancel()
+    speaker.stop()
+    scope.launch {
+      wearables.session.value?.let { speech.detach(it) }
+      eyes.release()
+      wearables.stopSession()
+      _phase.value = AssistantPhase.IDLE
+      AssistantService.stop(appContext)
+    }
+  }
+
+  fun clearConversation() {
+    conversation.clear()
+    _transcript.value = emptyList()
+  }
+
+  /**
+   * Runs one turn.
+   *
+   * Only ever reached from the utterance collector, and the microphone is muted for the whole
+   * reply, so a question cannot arrive while Claude is speaking. Interrupting a reply by voice
+   * means saying the wake phrase again, which lands in [wake].
+   */
+  private fun onQuestion(question: String) {
+    sleepJob?.cancel()
+
+    if (isDismissal(question)) {
+      append(Exchange(fromWearer = true, text = question))
+      sleep()
+      return
+    }
+
+    turnJob?.cancel()
+    turnJob =
+        scope.launch {
+          try {
+            _phase.value = AssistantPhase.THINKING
+            // The glasses microphone picks up the glasses speakers. Without this the assistant
+            // transcribes its own reply and answers itself.
+            speech.setMuted(true)
+
+            val photo = if (wantsToSee(question)) capturePhoto() else null
+            append(Exchange(fromWearer = true, text = question, sawPhoto = photo != null))
+
+            if (photo == null) {
+              conversation.addUserText(question)
+            } else {
+              conversation.addUserTextWithImage(
+                  question, Base64.encodeToString(photo, Base64.NO_WRAP))
+            }
+
+            val chunker = SentenceChunker()
+            val spoken =
+                try {
+                  claude.reply(conversation) { delta ->
+                    chunker.push(delta).forEach { chunk ->
+                      _phase.value = AssistantPhase.SPEAKING
+                      speaker.enqueue(chunk)
+                    }
+                  }
+                } catch (cancellation: CancellationException) {
+                  // Barge-in, not a failure. Rethrow so the coroutine actually dies instead of
+                  // speaking an apology nobody asked for.
+                  throw cancellation
+                } catch (error: Throwable) {
+                  Log.e(TAG, "Claude call failed", error)
+                  _errors.emit(error.message ?: "A chamada ao Claude falhou.")
+                  // Keep the history well formed: the user message is already in, so the turn
+                  // needs an assistant message or the next request sends two user turns in a row.
+                  val apology = "Desculpa, nao consegui responder agora."
+                  conversation.addAssistantText(apology)
+                  speaker.enqueue(apology)
+                  ""
+                }
+
+            chunker.flush()?.let { tail ->
+              _phase.value = AssistantPhase.SPEAKING
+              speaker.enqueue(tail)
+            }
+            if (spoken.isNotBlank()) append(Exchange(fromWearer = false, text = spoken))
+
+            awaitSilence()
+            _phase.value = AssistantPhase.LISTENING
+            armSleepTimer()
+          } finally {
+            // Also runs when the turn is cancelled mid-reply; without it the microphone would
+            // stay muted and the assistant would go deaf until the next wake.
+            speech.setMuted(false)
+          }
+        }
+  }
+
+  private suspend fun capturePhoto(): ByteArray? {
+    if (!wearables.isGranted(Permission.CAMERA)) {
+      _missingPermission.value = Permission.CAMERA
+      _errors.emit("Falta a permissao de camera no app Meta AI.")
+      return null
+    }
+    val session = wearables.session.value ?: return null
+    return eyes.capture(session)
+  }
+
+  /** Blocks until the queue drains, with a ceiling so a stuck engine cannot wedge the turn. */
+  private suspend fun awaitSilence() {
+    withTimeoutOrNull(MAX_SPEECH_MS) { speaker.isSpeaking.first { !it } }
+  }
+
+  private fun armSleepTimer() {
+    sleepJob?.cancel()
+    sleepJob =
+        scope.launch {
+          delay(FOLLOW_UP_WINDOW_MS)
+          // Going fully idle rather than listening forever: an always-open microphone would
+          // send every overheard conversation to the API, and drain the glasses besides.
+          sleep()
+        }
+  }
+
+  private fun append(exchange: Exchange) {
+    _transcript.value = (_transcript.value + exchange).takeLast(MAX_TRANSCRIPT_LINES)
+  }
+
+  private fun wantsToSee(question: String): Boolean {
+    val normalized = question.lowercase()
+    return VISION_CUES.any { normalized.contains(it) }
+  }
+
+  private fun isDismissal(question: String): Boolean {
+    val normalized = question.lowercase().trim().trimEnd('.', '!', '?')
+    return DISMISSALS.any { normalized == it || normalized.endsWith(" $it") }
+  }
+
+  private companion object {
+    const val TAG = "AssistantEngine"
+
+    /** How long the microphone stays open after a reply, for follow-ups. */
+    const val FOLLOW_UP_WINDOW_MS = 25_000L
+    const val MAX_SPEECH_MS = 90_000L
+    const val MAX_TRANSCRIPT_LINES = 40
+
+    /** Phrases that mean "take a photo first and answer about it". */
+    val VISION_CUES =
+        listOf(
+            "o que estou vendo",
+            "o que eu estou vendo",
+            "o que e isso",
+            "que isso",
+            "olha isso",
+            "olhe isso",
+            "olha pra isso",
+            "veja isso",
+            "da uma olhada",
+            "descreve",
+            "descreva",
+            "le isso",
+            "leia isso",
+            "esta escrito",
+            "ta escrito",
+            "na minha frente",
+            "what am i looking at",
+            "look at this",
+            "read this",
+        )
+
+    val DISMISSALS =
+        listOf("obrigado", "obrigada", "valeu", "tchau", "chega", "pode parar", "para", "cancela")
+  }
+}
