@@ -1,0 +1,12 @@
+# Copy to local.properties and fill in. local.properties is git-ignored.
+
+# Android SDK location. Use forward slashes: this is a Java .properties file, where a
+# single backslash starts an escape sequence and the path silently breaks.
+sdk.dir=C:/Users/artur/AppData/Local/Android/Sdk
+
+# Your Anthropic API key, from https://console.anthropic.com/settings/keys
+anthropic_api_key=sk-ant-...
+
+# From Wearables Developer Center. Leave as 0 while Developer Mode is on.
+mwdat_application_id=0
+mwdat_client_token=0
