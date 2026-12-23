@@ -39,6 +39,13 @@ class WearablesController(
   private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
   val errors: SharedFlow<String> = _errors.asSharedFlow()
 
+  private val _sessionLost = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+  /**
+   * Fires when the glasses end the session on their own (folded, taken off, out of range), as
+   * opposed to [stopSession]. Everything attached to that session is dead from this point.
+   */
+  val sessionLost: SharedFlow<Unit> = _sessionLost.asSharedFlow()
+
   val registrationState = Wearables.registrationState
   val devices = Wearables.devices
 
@@ -88,8 +95,11 @@ class WearablesController(
             scope.launch {
               created.state.collect { state ->
                 _sessionState.value = state
+                // teardown() cancels this watcher before stopping, so reaching STOPPED here
+                // means the device ended the session, not us.
                 if (state == DeviceSessionState.STOPPED && _session.value === created) {
                   _session.value = null
+                  _sessionLost.tryEmit(Unit)
                 }
               }
             }
@@ -101,15 +111,22 @@ class WearablesController(
         _session.value = created
         created.start()
 
-        val started =
+        // STOPPED is terminal, so a session that dies while connecting gives up now instead of
+        // sitting out the timeout; session.errors has already said why.
+        val settled =
             withTimeoutOrNull(SESSION_TIMEOUT_MS) {
-              created.state.first { it == DeviceSessionState.STARTED }
+              created.state.first {
+                it == DeviceSessionState.STARTED || it == DeviceSessionState.STOPPED
+              }
             }
-        if (started == null) {
-          report("Os óculos não responderam. Estão conectados e desdobrados?")
-          return@withLock null
+        when (settled) {
+          DeviceSessionState.STARTED -> created
+          DeviceSessionState.STOPPED -> null
+          else -> {
+            report("Os óculos não responderam. Estão conectados e desdobrados?")
+            null
+          }
         }
-        created
       }
 
   suspend fun stopSession() =

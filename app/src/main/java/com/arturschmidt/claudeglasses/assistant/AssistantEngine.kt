@@ -100,6 +100,7 @@ class AssistantEngine(private val appContext: Context) {
     scope.launch { speech.utterances.collect { onQuestion(it) } }
     scope.launch { speech.errors.collect { _errors.emit(it) } }
     scope.launch { wearables.errors.collect { _errors.emit(it) } }
+    scope.launch { wearables.sessionLost.collect { onSessionLost() } }
   }
 
   /** Call once the SDK is initialized. Safe to call again. */
@@ -171,12 +172,22 @@ class AssistantEngine(private val appContext: Context) {
     turnJob?.cancel()
     speaker.stop()
     scope.launch {
-      wearables.session.value?.let { speech.detach(it) }
+      speech.detach(wearables.session.value)
       eyes.release()
       wearables.stopSession()
       _phase.value = AssistantPhase.IDLE
       AssistantService.stop(appContext)
     }
+  }
+
+  /**
+   * The glasses dropped the session mid-conversation. Go idle so the wake phrase starts clean.
+   * While CONNECTING, [wake] already handles the failure itself.
+   */
+  private suspend fun onSessionLost() {
+    if (_phase.value == AssistantPhase.IDLE || _phase.value == AssistantPhase.CONNECTING) return
+    _errors.emit("A conexão com os óculos caiu. Diga \"Hey Meta, start Claude\" para recomeçar.")
+    sleep()
   }
 
   fun clearConversation() {

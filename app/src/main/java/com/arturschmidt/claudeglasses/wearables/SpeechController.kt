@@ -102,14 +102,21 @@ class SpeechController(
     }
   }
 
-  fun detach(session: DeviceSession) {
+  /**
+   * Releases the capability. [session] is null when the device already ended the session: the
+   * capability died with it, but the local state still has to go, or the next [attach] would see a
+   * leftover [speech] and skip attaching to the new session.
+   */
+  fun detach(session: DeviceSession?) {
     endpointJob?.cancel()
     endpointJob = null
     jobs.forEach { it.cancel() }
     jobs.clear()
     speech?.stop()
     speech = null
-    runCatching { session.removeSpeech() }.onFailure { Log.w(TAG, "removeSpeech failed", it) }
+    if (session != null) {
+      runCatching { session.removeSpeech() }.onFailure { Log.w(TAG, "removeSpeech failed", it) }
+    }
     finals.setLength(0)
     _partial.value = ""
     _state.value = SpeechState.STOPPED
