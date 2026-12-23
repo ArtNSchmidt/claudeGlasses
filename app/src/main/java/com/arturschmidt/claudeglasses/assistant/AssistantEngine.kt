@@ -239,11 +239,14 @@ class AssistantEngine(
             // transcribes its own reply and answers itself.
             speech.setMuted(true)
 
-            val photo = if (UtteranceClassifier.wantsToSee(question)) capturePhoto() else null
+            val wantedPhoto = UtteranceClassifier.wantsToSee(question)
+            val photo = if (wantedPhoto) capturePhoto() else null
             append(Exchange(fromWearer = true, text = question, sawPhoto = photo != null))
 
             if (photo == null) {
-              conversation.addUserText(question)
+              // Say so, or Claude tells the wearer to ask for a photo they just asked for.
+              conversation.addUserText(
+                  if (wantedPhoto) "$question\n\n$PHOTO_FAILED_NOTE" else question)
             } else {
               conversation.addUserTextWithImage(
                   question, Base64.encodeToString(photo, Base64.NO_WRAP))
@@ -353,5 +356,7 @@ class AssistantEngine(
     const val FOLLOW_UP_WINDOW_MS = 25_000L
     const val MAX_SPEECH_MS = 90_000L
     const val MAX_TRANSCRIPT_LINES = 40
+
+    const val PHOTO_FAILED_NOTE = "(Os óculos tentaram tirar a foto, mas ela não chegou.)"
   }
 }

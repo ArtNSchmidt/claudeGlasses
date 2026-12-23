@@ -34,7 +34,7 @@ class EyesController(private val scope: CoroutineScope) {
   private var photo: Photo? = null
   private var errorJob: Job? = null
 
-  /** JPEG bytes, or null if the capture failed or timed out. */
+  /** JPEG bytes ready for the API, or null if the capture failed, timed out or did not decode. */
   suspend fun capture(session: DeviceSession): ByteArray? =
       lock.withLock {
         val ready = ensureReady(session) ?: return@withLock null
@@ -51,7 +51,7 @@ class EyesController(private val scope: CoroutineScope) {
           Log.w(TAG, "Photo capture timed out after " + CAPTURE_TIMEOUT_MS + "ms")
           return@withLock null
         }
-        capture.imageData
+        PhotoEncoder.toJpeg(capture.imageData)
       }
 
   private suspend fun ensureReady(session: DeviceSession): Photo? {
