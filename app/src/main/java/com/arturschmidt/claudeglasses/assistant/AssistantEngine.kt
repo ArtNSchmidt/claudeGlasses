@@ -268,11 +268,11 @@ class AssistantEngine(
                 } catch (error: Throwable) {
                   Log.e(TAG, "Claude call failed", error)
                   _errors.emit(error.message ?: "A chamada ao Claude falhou.")
-                  // Keep the history well formed: the user message is already in, so the turn
-                  // needs an assistant message or the next request sends two user turns in a row.
-                  val apology = "Desculpa, não consegui responder agora."
-                  conversation.addAssistantText(apology)
-                  speaker.enqueue(apology)
+                  // Take the whole turn back: leaving the failed question in would send it again
+                  // with the next one, and if the API rejected its content (an unreadable image)
+                  // every later request would fail the same way.
+                  conversation.removeLastTurn()
+                  speaker.enqueue("Desculpa, não consegui responder agora.")
                   ""
                 }
 

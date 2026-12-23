@@ -74,6 +74,18 @@ class Conversation(private val maxTurns: Int = 12) {
     messages.replaceAll(::withoutThinking)
   }
 
+  /**
+   * Takes back the last question and everything after it. Used when a turn fails: a request the API
+   * rejected (an image it could not read, say) would otherwise sit in the history and make every
+   * later request fail the same way.
+   */
+  @Synchronized
+  fun removeLastTurn() {
+    val lastQuestion = messages.indexOfLast(::isQuestion)
+    if (lastQuestion < 0) return
+    while (messages.size > lastQuestion) messages.removeAt(messages.lastIndex)
+  }
+
   @Synchronized
   fun clear() {
     messages.clear()

@@ -99,6 +99,32 @@ class ConversationTest {
     assertEquals("vou olhar o relogio", blocks.single().asText().text())
   }
 
+  @Test
+  fun `a failed turn is removed whole, image included`() {
+    val conversation = Conversation()
+    conversation.addUserText("oi")
+    conversation.addAssistantText("Oi!")
+    conversation.addUserTextWithImage("o que é isso?", "bm90LWFuLWltYWdl")
+
+    conversation.removeLastTurn()
+
+    val history = conversation.snapshot()
+    assertEquals(2, history.size)
+    assertTrue(history.last().isAssistant())
+  }
+
+  @Test
+  fun `removing a turn also removes the tool rounds that followed its question`() {
+    val conversation = Conversation()
+    conversation.addUserText("que horas sao?")
+    conversation.addRaw(assistantThinkingAndSaying("vou olhar"))
+    conversation.addRaw(toolResult("12:00"))
+
+    conversation.removeLastTurn()
+
+    assertTrue(conversation.snapshot().isEmpty())
+  }
+
   private fun assistantThinkingAndSaying(text: String): BetaMessageParam =
       BetaMessageParam.ofAssistantOfContentBlockParams(
           listOf(
