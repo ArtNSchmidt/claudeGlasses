@@ -33,6 +33,10 @@ jobs:
       - name: Debug APK
         run: ./gradlew :app:assembleDebug --console=plain
 
+      # Unsigned here (no keystore in CI); this checks that R8 still shrinks the app cleanly.
+      - name: Release APK (R8)
+        run: ./gradlew :app:assembleRelease --console=plain
+
       - name: Test report
         if: failure()
         uses: actions/upload-artifact@v7
