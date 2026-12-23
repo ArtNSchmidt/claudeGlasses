@@ -78,7 +78,7 @@ fun AssistantScreen(
         SetupCard(
             title = "Conecte ao Meta AI",
             body =
-                "O app precisa ser vinculado ao app Meta AI antes de falar com os oculos. " +
+                "O app precisa ser vinculado ao app Meta AI antes de falar com os óculos. " +
                     "Estado atual: " + registration.name,
             actionLabel = "Conectar",
             onAction = onRegister,
@@ -87,10 +87,10 @@ fun AssistantScreen(
 
       missingPermission?.let { permission ->
         SetupCard(
-            title = "Permissao pendente",
+            title = "Permissão pendente",
             body =
-                "Os oculos precisam liberar " +
-                    (if (permission == Permission.CAMERA) "a camera" else "o microfone") +
+                "Os óculos precisam liberar " +
+                    (if (permission == Permission.CAMERA) "a câmera" else "o microfone") +
                     " para este app.",
             actionLabel = "Conceder",
             onAction = { onRequestPermission(permission) },
@@ -99,8 +99,8 @@ fun AssistantScreen(
 
       Text(
           text =
-              if (devices.isEmpty()) "Nenhum oculos conectado"
-              else devices.size.toString() + " dispositivo(s) disponivel(is)",
+              if (devices.isEmpty()) "Nenhum óculos conectado"
+              else devices.size.toString() + " dispositivo(s) disponível(is)",
           style = MaterialTheme.typography.bodySmall,
           color = Muted,
       )
@@ -147,7 +147,7 @@ private fun PhaseHeader(phase: AssistantPhase) {
   val (label, dot) =
       when (phase) {
         AssistantPhase.IDLE -> "Dormindo" to Muted
-        AssistantPhase.CONNECTING -> "Conectando aos oculos" to Clay
+        AssistantPhase.CONNECTING -> "Conectando aos óculos" to Clay
         AssistantPhase.LISTENING -> "Ouvindo" to Color(0xFF3C8C5A)
         AssistantPhase.THINKING -> "Pensando" to Clay
         AssistantPhase.SPEAKING -> "Falando" to Clay
@@ -163,7 +163,7 @@ private fun PhaseHeader(phase: AssistantPhase) {
 private fun ExchangeRow(exchange: Exchange) {
   Column {
     Text(
-        text = if (exchange.fromWearer) "voce" else "claude",
+        text = if (exchange.fromWearer) "você" else "claude",
         style = MaterialTheme.typography.labelSmall,
         color = if (exchange.fromWearer) Muted else Clay,
         fontWeight = FontWeight.Medium,

@@ -53,8 +53,8 @@ class AssistantService : Service() {
         )
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle("Claude esta ouvindo")
-        .setContentText("Fale pelos oculos. Toque para abrir.")
+        .setContentTitle("Claude está ouvindo")
+        .setContentText("Fale pelos óculos. Toque para abrir.")
         .setSmallIcon(android.R.drawable.ic_btn_speak_now)
         .setOngoing(true)
         .setContentIntent(open)

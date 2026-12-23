@@ -138,7 +138,7 @@ class AssistantEngine(
       _phase.value = AssistantPhase.CONNECTING
       if (!wearables.isGranted(Permission.MICROPHONE)) {
         _missingPermission.value = Permission.MICROPHONE
-        _errors.emit("Falta a permissao de microfone no app Meta AI.")
+        _errors.emit("Falta a permissão de microfone no app Meta AI.")
         _phase.value = AssistantPhase.IDLE
         return@launch
       }
@@ -244,7 +244,7 @@ class AssistantEngine(
                   _errors.emit(error.message ?: "A chamada ao Claude falhou.")
                   // Keep the history well formed: the user message is already in, so the turn
                   // needs an assistant message or the next request sends two user turns in a row.
-                  val apology = "Desculpa, nao consegui responder agora."
+                  val apology = "Desculpa, não consegui responder agora."
                   conversation.addAssistantText(apology)
                   speaker.enqueue(apology)
                   ""
@@ -274,7 +274,7 @@ class AssistantEngine(
   private suspend fun capturePhoto(): ByteArray? {
     if (!wearables.isGranted(Permission.CAMERA)) {
       _missingPermission.value = Permission.CAMERA
-      _errors.emit("Falta a permissao de camera no app Meta AI.")
+      _errors.emit("Falta a permissão de câmera no app Meta AI.")
       return null
     }
     onPermissionGranted(Permission.CAMERA)
