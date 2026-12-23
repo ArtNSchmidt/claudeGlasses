@@ -1,6 +1,11 @@
 package com.arturschmidt.claudeglasses.claude
 
+import com.anthropic.models.beta.messages.BetaContentBlockParam
+import com.anthropic.models.beta.messages.BetaMessageParam
+import com.anthropic.models.beta.messages.BetaThinkingBlockParam
+import com.anthropic.models.beta.messages.BetaToolResultBlockParam
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,4 +57,59 @@ class ConversationTest {
 
     assertTrue(conversation.snapshot().isEmpty())
   }
+
+  @Test
+  fun `a turn in progress is never trimmed`() {
+    val conversation = Conversation(maxTurns = 1)
+
+    conversation.addUserText("que horas sao?")
+    conversation.addRaw(assistantThinkingAndSaying("vou olhar o relogio"))
+    conversation.addRaw(toolResult("12:00"))
+    conversation.addAssistantText("Meio-dia.")
+
+    assertEquals(4, conversation.snapshot().size)
+  }
+
+  @Test
+  fun `trimming never leaves an orphaned tool result at the front`() {
+    val conversation = Conversation(maxTurns = 2)
+
+    conversation.addUserText("que horas sao?")
+    conversation.addRaw(assistantThinkingAndSaying("vou olhar o relogio"))
+    conversation.addRaw(toolResult("12:00"))
+    conversation.addAssistantText("Meio-dia.")
+    conversation.addUserText("e amanha?")
+
+    val history = conversation.snapshot()
+    assertEquals(1, history.size)
+    assertEquals("e amanha?", history.single().asUser().content().asString())
+  }
+
+  @Test
+  fun `dropThinking keeps the text of an assistant turn and removes its thinking`() {
+    val conversation = Conversation()
+    conversation.addUserText("que horas sao?")
+    conversation.addRaw(assistantThinkingAndSaying("vou olhar o relogio"))
+
+    conversation.dropThinking()
+
+    val blocks = conversation.snapshot()[1].asAssistant().content().asContentBlockParams()
+    assertEquals(1, blocks.size)
+    assertFalse(blocks.single().isThinking())
+    assertEquals("vou olhar o relogio", blocks.single().asText().text())
+  }
+
+  private fun assistantThinkingAndSaying(text: String): BetaMessageParam =
+      BetaMessageParam.ofAssistantOfContentBlockParams(
+          listOf(
+              BetaContentBlockParam.ofThinking(
+                  BetaThinkingBlockParam.builder().thinking("pensando").signature("sig").build()),
+              BetaContentBlockParam.ofText(text),
+          ))
+
+  private fun toolResult(output: String): BetaMessageParam =
+      BetaMessageParam.ofUserOfContentBlockParams(
+          listOf(
+              BetaContentBlockParam.ofToolResult(
+                  BetaToolResultBlockParam.builder().toolUseId("toolu_1").content(output).build())))
 }

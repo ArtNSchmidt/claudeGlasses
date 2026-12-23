@@ -49,14 +49,29 @@ class Conversation(private val maxTurns: Int = 12) {
   fun addAssistantText(text: String) {
     if (text.isBlank()) return
     messages.add(BetaMessageParam.ofAssistant(text))
-    trim()
   }
 
-  /** Used by the tool loop, which has to replay assistant and tool_result blocks verbatim. */
+  /**
+   * Used by the tool loop, which has to replay assistant and tool_result blocks verbatim.
+   *
+   * Does not trim: the loop is mid-turn, and its thinking blocks are bound to the exact history
+   * before them. Dropping older messages now would get the next request of the loop rejected.
+   */
   @Synchronized
   fun addRaw(message: BetaMessageParam) {
     messages.add(message)
-    trim()
+  }
+
+  /**
+   * Strips thinking blocks from every assistant turn, keeping their text and tool calls.
+   *
+   * Call once a turn is over. Claude Opus 5.5 binds each thinking block to the history before it,
+   * so the blocks cannot survive [trim] dropping old messages. Removing all of them is allowed (it
+   * removes them from the front of the history), and the next turn thinks afresh anyway.
+   */
+  @Synchronized
+  fun dropThinking() {
+    messages.replaceAll(::withoutThinking)
   }
 
   @Synchronized
@@ -65,15 +80,34 @@ class Conversation(private val maxTurns: Int = 12) {
   }
 
   /**
-   * Drops whole turns from the front. A conversation must never start on an assistant message or
-   * on an orphaned tool_result, so the window is advanced to the next user message.
+   * Drops whole turns from the front, and only when a new question comes in, so a turn in progress
+   * is never cut. The history must start on a question: an assistant message or a tool_result whose
+   * tool_use was dropped is rejected by the API, so the window advances to the next question.
    */
   private fun trim() {
     while (messages.size > maxTurns * 2) {
       messages.removeAt(0)
-      while (messages.isNotEmpty() && !messages[0].isUser()) {
+      while (messages.isNotEmpty() && !isQuestion(messages[0])) {
         messages.removeAt(0)
       }
     }
+  }
+
+  /** A user message the wearer asked, as opposed to one carrying tool results. */
+  private fun isQuestion(message: BetaMessageParam): Boolean {
+    if (!message.isUser()) return false
+    val content = message.asUser().content()
+    return !content.isContentBlockParams() ||
+        content.asContentBlockParams().none { it.isToolResult() }
+  }
+
+  private fun withoutThinking(message: BetaMessageParam): BetaMessageParam {
+    if (!message.isAssistant()) return message
+    val content = message.asAssistant().content()
+    if (!content.isContentBlockParams()) return message
+    val blocks = content.asContentBlockParams()
+    val kept = blocks.filterNot { it.isThinking() || it.isRedactedThinking() }
+    return if (kept.size == blocks.size) message
+    else BetaMessageParam.ofAssistantOfContentBlockParams(kept)
   }
 }

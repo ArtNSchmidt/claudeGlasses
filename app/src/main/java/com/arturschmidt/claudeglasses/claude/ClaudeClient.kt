@@ -48,7 +48,7 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
   suspend fun reply(conversation: Conversation, onChunk: (String) -> Unit): String =
       withContext(Dispatchers.IO) {
         if (tools.isEmpty()) streamReply(conversation, onChunk)
-        else loopWithTools(conversation, onChunk)
+        else loopWithTools(conversation, onChunk).also { conversation.dropThinking() }
       }
 
   private suspend fun streamReply(conversation: Conversation, onChunk: (String) -> Unit): String {
