@@ -1,11 +1,13 @@
 package com.arturschmidt.claudeglasses.wearables
 
 import android.app.Activity
+import android.content.Context
 import android.util.Log
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
+import com.meta.wearable.dat.core.types.DatError
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +25,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Owns the one [DeviceSession] the assistant talks through. */
-class WearablesController(private val scope: CoroutineScope) {
+class WearablesController(
+    private val scope: CoroutineScope,
+    private val appContext: Context,
+) {
 
   private val _session = MutableStateFlow<DeviceSession?>(null)
   val session: StateFlow<DeviceSession?> = _session.asStateFlow()
@@ -73,7 +78,7 @@ class WearablesController(private val scope: CoroutineScope) {
                 .fold(
                     onSuccess = { it },
                     onFailure = { error, _ ->
-                      report("Não consegui criar a sessão: ${error.description}")
+                      report(error, "Não consegui criar a sessão")
                       null
                     }) ?: return@withLock null
 
@@ -90,7 +95,7 @@ class WearablesController(private val scope: CoroutineScope) {
             }
         watchers +=
             scope.launch {
-              created.errors.collect { error -> report(error.description) }
+              created.errors.collect { error -> report(error) }
             }
 
         _session.value = created
@@ -124,6 +129,13 @@ class WearablesController(private val scope: CoroutineScope) {
   private fun report(message: String) {
     Log.w(TAG, message)
     _errors.tryEmit(message)
+  }
+
+  /** Logs the SDK's English description and shows the wearer the localized one. */
+  private fun report(error: DatError, prefix: String? = null) {
+    Log.w(TAG, listOfNotNull(prefix, error.description).joinToString(": "))
+    val shown = error.getLocalizedDescription(appContext)
+    _errors.tryEmit(if (prefix == null) shown else "$prefix: $shown")
   }
 
   private companion object {

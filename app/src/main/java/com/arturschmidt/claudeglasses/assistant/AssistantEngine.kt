@@ -56,8 +56,8 @@ class AssistantEngine(private val appContext: Context) {
 
   private val scope = CoroutineScope(SupervisorJob())
 
-  private val wearables = WearablesController(scope)
-  private val speech = SpeechController(scope)
+  private val wearables = WearablesController(scope, appContext)
+  private val speech = SpeechController(scope, appContext)
   private val eyes = EyesController(scope)
   private val speaker = Speaker(appContext)
   private val conversation = Conversation()
