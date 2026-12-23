@@ -56,13 +56,20 @@ class WearablesController(
 
   fun startUnregistration(activity: Activity) = Wearables.startUnregistration(activity)
 
-  suspend fun isGranted(permission: Permission): Boolean =
+  /**
+   * Asks Meta AI whether [permission] is granted. A failed check is not a refusal: reporting it as
+   * "missing permission" would send the wearer to grant something that is already granted.
+   */
+  suspend fun checkPermission(permission: Permission): PermissionCheck =
       Wearables.checkPermissionStatus(permission)
           .fold(
-              onSuccess = { it == PermissionStatus.Granted },
+              onSuccess = {
+                if (it == PermissionStatus.Granted) PermissionCheck.Granted
+                else PermissionCheck.NotGranted
+              },
               onFailure = { error, _ ->
                 Log.w(TAG, "checkPermissionStatus($permission): ${error.description}")
-                false
+                PermissionCheck.Failed(error.getLocalizedDescription(appContext))
               })
 
   /**
@@ -159,4 +166,14 @@ class WearablesController(
     const val TAG = "WearablesController"
     const val SESSION_TIMEOUT_MS = 20_000L
   }
+}
+
+/** Outcome of [WearablesController.checkPermission]. */
+sealed interface PermissionCheck {
+  data object Granted : PermissionCheck
+
+  data object NotGranted : PermissionCheck
+
+  /** The check itself failed; [reason] is the SDK's localized explanation. */
+  data class Failed(val reason: String) : PermissionCheck
 }

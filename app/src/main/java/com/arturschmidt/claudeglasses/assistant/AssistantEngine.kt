@@ -11,6 +11,7 @@ import com.arturschmidt.claudeglasses.audio.Speaker
 import com.arturschmidt.claudeglasses.claude.Conversation
 import com.arturschmidt.claudeglasses.claude.Responder
 import com.arturschmidt.claudeglasses.wearables.EyesController
+import com.arturschmidt.claudeglasses.wearables.PermissionCheck
 import com.arturschmidt.claudeglasses.wearables.SpeechController
 import com.arturschmidt.claudeglasses.wearables.VoiceInvocationController
 import com.arturschmidt.claudeglasses.wearables.WearablesController
@@ -136,13 +137,10 @@ class AssistantEngine(
     AssistantService.start(appContext)
     scope.launch {
       _phase.value = AssistantPhase.CONNECTING
-      if (!wearables.isGranted(Permission.MICROPHONE)) {
-        _missingPermission.value = Permission.MICROPHONE
-        _errors.emit("Falta a permissão de microfone no app Meta AI.")
+      if (!ensureGranted(Permission.MICROPHONE, "microfone")) {
         _phase.value = AssistantPhase.IDLE
         return@launch
       }
-      onPermissionGranted(Permission.MICROPHONE)
 
       val session = wearables.awaitStartedSession()
       if (session == null) {
@@ -267,17 +265,33 @@ class AssistantEngine(
         }
   }
 
+  /**
+   * True when [permission] is granted. Otherwise tells the phone why: a refusal raises the
+   * "Conceder" card, a failed check reports the SDK's reason and leaves the card alone.
+   */
+  private suspend fun ensureGranted(permission: Permission, label: String): Boolean =
+      when (val check = wearables.checkPermission(permission)) {
+        PermissionCheck.Granted -> {
+          onPermissionGranted(permission)
+          true
+        }
+        PermissionCheck.NotGranted -> {
+          _missingPermission.value = permission
+          _errors.emit("Falta a permissão de $label no app Meta AI.")
+          false
+        }
+        is PermissionCheck.Failed -> {
+          _errors.emit("Não consegui confirmar a permissão de $label: ${check.reason}")
+          false
+        }
+      }
+
   private fun hasBluetoothPermission(): Boolean =
       ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) ==
           PackageManager.PERMISSION_GRANTED
 
   private suspend fun capturePhoto(): ByteArray? {
-    if (!wearables.isGranted(Permission.CAMERA)) {
-      _missingPermission.value = Permission.CAMERA
-      _errors.emit("Falta a permissão de câmera no app Meta AI.")
-      return null
-    }
-    onPermissionGranted(Permission.CAMERA)
+    if (!ensureGranted(Permission.CAMERA, "câmera")) return null
     val session = wearables.session.value ?: return null
     return eyes.capture(session)
   }
