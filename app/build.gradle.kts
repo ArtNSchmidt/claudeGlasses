@@ -28,6 +28,9 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    // Swaps in a test Application whose Claude is a canned fake (see src/androidTest).
+    testInstrumentationRunner = "com.arturschmidt.claudeglasses.ClaudeGlassesTestRunner"
+
     // Meta Wearables Device Access Toolkit.
     // Developer Mode ignores attestation, so "0" is fine until the app ships.
     manifestPlaceholders["mwdat_application_id"] =
@@ -85,4 +88,7 @@ dependencies {
   // Simulated glasses for instrumented tests. Nothing in the app uses it, so it stays out of the
   // APK, along with the DUMP permission and test server it would bring.
   androidTestImplementation(libs.mwdat.mockdevice)
+  androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(libs.androidx.test.rules)
+  androidTestImplementation(libs.androidx.test.junit)
 }
