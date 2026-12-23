@@ -183,7 +183,7 @@ class AssistantEngine(private val appContext: Context) {
   private fun onQuestion(question: String) {
     sleepJob?.cancel()
 
-    if (isDismissal(question)) {
+    if (UtteranceClassifier.isDismissal(question)) {
       append(Exchange(fromWearer = true, text = question))
       sleep()
       return
@@ -198,7 +198,7 @@ class AssistantEngine(private val appContext: Context) {
             // transcribes its own reply and answers itself.
             speech.setMuted(true)
 
-            val photo = if (wantsToSee(question)) capturePhoto() else null
+            val photo = if (UtteranceClassifier.wantsToSee(question)) capturePhoto() else null
             append(Exchange(fromWearer = true, text = question, sawPhoto = photo != null))
 
             if (photo == null) {
@@ -279,16 +279,6 @@ class AssistantEngine(private val appContext: Context) {
     _transcript.value = (_transcript.value + exchange).takeLast(MAX_TRANSCRIPT_LINES)
   }
 
-  private fun wantsToSee(question: String): Boolean {
-    val normalized = question.lowercase()
-    return VISION_CUES.any { normalized.contains(it) }
-  }
-
-  private fun isDismissal(question: String): Boolean {
-    val normalized = question.lowercase().trim().trimEnd('.', '!', '?')
-    return DISMISSALS.any { normalized == it || normalized.endsWith(" $it") }
-  }
-
   private companion object {
     const val TAG = "AssistantEngine"
 
@@ -296,32 +286,5 @@ class AssistantEngine(private val appContext: Context) {
     const val FOLLOW_UP_WINDOW_MS = 25_000L
     const val MAX_SPEECH_MS = 90_000L
     const val MAX_TRANSCRIPT_LINES = 40
-
-    /** Phrases that mean "take a photo first and answer about it". */
-    val VISION_CUES =
-        listOf(
-            "o que estou vendo",
-            "o que eu estou vendo",
-            "o que e isso",
-            "que isso",
-            "olha isso",
-            "olhe isso",
-            "olha pra isso",
-            "veja isso",
-            "da uma olhada",
-            "descreve",
-            "descreva",
-            "le isso",
-            "leia isso",
-            "esta escrito",
-            "ta escrito",
-            "na minha frente",
-            "what am i looking at",
-            "look at this",
-            "read this",
-        )
-
-    val DISMISSALS =
-        listOf("obrigado", "obrigada", "valeu", "tchau", "chega", "pode parar", "para", "cancela")
   }
 }

@@ -139,7 +139,7 @@ incomodarem.
 ### Frases que acionam a câmera
 
 Perguntas visuais tiram uma foto antes de perguntar ao Claude. Os gatilhos estão em
-`VISION_CUES` no `AssistantEngine`:
+`VISION_CUES` no `UtteranceClassifier`:
 
 > "o que estou vendo", "o que é isso", "olha isso", "descreve", "leia isso",
 > "o que está escrito", "na minha frente", ...
