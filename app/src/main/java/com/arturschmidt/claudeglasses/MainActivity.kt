@@ -8,15 +8,22 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arturschmidt.claudeglasses.assistant.AssistantEngine
-import com.arturschmidt.claudeglasses.ui.AssistantScreen
 import com.arturschmidt.claudeglasses.ui.BluetoothPermissionScreen
+import com.arturschmidt.claudeglasses.ui.ChatScreen
+import com.arturschmidt.claudeglasses.ui.ConversationScreen
+import com.arturschmidt.claudeglasses.ui.HistoryScreen
+import com.arturschmidt.claudeglasses.ui.theme.ClaudeGlassesTheme
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
@@ -73,20 +80,43 @@ class MainActivity : ComponentActivity() {
     requestBluetoothPermission()
 
     setContent {
-      val current by app.engine.collectAsStateWithLifecycle()
-      val started = current
-      if (started == null) {
-        BluetoothPermissionScreen(
-            onAllow = ::requestBluetoothPermission,
-            onOpenSettings = ::openAppSettings,
-        )
-      } else {
-        AssistantScreen(
-            engine = started,
-            onRegister = { started.startRegistration(this) },
-            onRequestPermission = ::requestDevicePermission,
-            onOpenGlassesUpdate = { started.openGlassesAppUpdate(this) },
-        )
+      ClaudeGlassesTheme {
+        val current by app.engine.collectAsStateWithLifecycle()
+        val past by app.archive.past.collectAsStateWithLifecycle()
+        var showingHistory by rememberSaveable { mutableStateOf(false) }
+        var openedAt by rememberSaveable { mutableStateOf<Long?>(null) }
+        val opened = past.firstOrNull { it.startedAt == openedAt }
+        val started = current
+
+        when {
+          started == null ->
+              BluetoothPermissionScreen(
+                  onAllow = ::requestBluetoothPermission,
+                  onOpenSettings = ::openAppSettings,
+              )
+          opened != null -> {
+            BackHandler { openedAt = null }
+            ConversationScreen(opened, onBack = { openedAt = null })
+          }
+          showingHistory -> {
+            BackHandler { showingHistory = false }
+            HistoryScreen(
+                conversations = past,
+                onBack = { showingHistory = false },
+                onOpen = { openedAt = it.startedAt },
+            )
+          }
+          else ->
+              ChatScreen(
+                  engine = started,
+                  pastConversations = past.size,
+                  onRegister = { started.startRegistration(this) },
+                  onRequestPermission = ::requestDevicePermission,
+                  onOpenGlassesUpdate = { started.openGlassesAppUpdate(this) },
+                  onNewConversation = app::newConversation,
+                  onOpenHistory = { showingHistory = true },
+              )
+        }
       }
     }
 
