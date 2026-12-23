@@ -7,6 +7,7 @@ mwdat = "1.0.1"
 lifecycle = "2.10.0"
 coreKtx = "1.16.0"
 anthropic = "2.73.0"
+junit = "4.13.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -23,6 +24,8 @@ mwdat-speech = { group = "com.meta.wearable", name = "mwdat-speech", version.ref
 mwdat-mockdevice = { group = "com.meta.wearable", name = "mwdat-mockdevice", version.ref = "mwdat" }
 
 anthropic-java = { group = "com.anthropic", name = "anthropic-java", version.ref = "anthropic" }
+
+junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

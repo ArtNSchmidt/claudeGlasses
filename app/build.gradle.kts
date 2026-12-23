@@ -80,4 +80,6 @@ dependencies {
   implementation(libs.mwdat.mockdevice)
 
   implementation(libs.anthropic.java)
+
+  testImplementation(libs.junit)
 }

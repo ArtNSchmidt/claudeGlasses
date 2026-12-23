@@ -32,7 +32,8 @@ class SentenceChunker(private val minChunkLength: Int = 24) {
 
   /**
    * Index just past a sentence terminator, or null if the buffer holds no complete sentence yet.
-   * A terminator only counts when followed by whitespace, so "R$ 1.500" and "Dr. Silva" stay whole.
+   * A terminator only counts when followed by whitespace, so "R$ 1.500" stays whole. An
+   * abbreviation such as "Dr. Silva" does split; the TTS just pauses there, which is harmless.
    */
   private fun findBoundary(): Int? {
     for (index in 0 until buffer.length - 1) {
