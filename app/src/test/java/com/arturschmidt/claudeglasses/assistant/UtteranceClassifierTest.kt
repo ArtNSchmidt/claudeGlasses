@@ -14,6 +14,15 @@ class UtteranceClassifierTest {
   }
 
   @Test
+  fun `cues match the accented text the glasses actually transcribe`() {
+    assertTrue(UtteranceClassifier.wantsToSee("O que é isso?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Lê isso aqui"))
+    assertTrue(UtteranceClassifier.wantsToSee("O que está escrito na placa?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Dá uma olhada nisso"))
+    assertTrue(UtteranceClassifier.wantsToSee("Tá escrito o quê?"))
+  }
+
+  @Test
   fun `an ordinary question does not ask for a photo`() {
     assertFalse(UtteranceClassifier.wantsToSee("Quanto e dois mais dois?"))
   }
