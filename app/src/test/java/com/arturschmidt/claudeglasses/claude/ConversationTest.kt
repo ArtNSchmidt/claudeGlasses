@@ -1,6 +1,5 @@
 package com.arturschmidt.claudeglasses.claude
 
-import com.anthropic.models.messages.MessageParam
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,7 +17,7 @@ class ConversationTest {
 
     val history = conversation.snapshot()
     assertEquals(4, history.size)
-    assertEquals(MessageParam.Role.USER, history.first().role())
+    assertTrue(history.first().isUser())
   }
 
   @Test
@@ -31,7 +30,7 @@ class ConversationTest {
 
     val history = conversation.snapshot()
     assertEquals(1, history.size)
-    assertEquals(MessageParam.Role.USER, history.single().role())
+    assertTrue(history.single().isUser())
   }
 
   @Test

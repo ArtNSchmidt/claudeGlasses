@@ -3,19 +3,21 @@ package com.arturschmidt.claudeglasses.claude
 import android.util.Log
 import com.anthropic.client.AnthropicClient
 import com.anthropic.client.okhttp.AnthropicOkHttpClient
-import com.anthropic.models.messages.CacheControlEphemeral
-import com.anthropic.models.messages.ContentBlockParam
-import com.anthropic.models.messages.Message
-import com.anthropic.models.messages.MessageCreateParams
-import com.anthropic.models.messages.MessageParam
-import com.anthropic.models.messages.OutputConfig
-import com.anthropic.models.messages.StopReason
-import com.anthropic.models.messages.TextBlockParam
-import com.anthropic.models.messages.ThinkingConfigAdaptive
-import com.anthropic.models.messages.ToolResultBlockParam
+import com.anthropic.models.beta.AnthropicBeta
+import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
+import com.anthropic.models.beta.messages.BetaContentBlockParam
+import com.anthropic.models.beta.messages.BetaMessage
+import com.anthropic.models.beta.messages.BetaMessageParam
+import com.anthropic.models.beta.messages.BetaOutputConfig
+import com.anthropic.models.beta.messages.BetaStopReason
+import com.anthropic.models.beta.messages.BetaTextBlockParam
+import com.anthropic.models.beta.messages.BetaThinkingConfigAdaptive
+import com.anthropic.models.beta.messages.BetaToolResultBlockParam
+import com.anthropic.models.beta.messages.MessageCreateParams
+import com.anthropic.models.messages.Model
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -26,6 +28,11 @@ import kotlinx.coroutines.withContext
  *    written. This is the shipping configuration.
  *  - tools: a request/response loop, because a tool call can only be acted on once the whole
  *    response has arrived.
+ *
+ * Requests go through the beta Messages endpoint for one reason: server-side refusal fallbacks.
+ * When the model's safety classifiers decline a request, the API reruns it on a fallback model in
+ * the same round trip, so a false positive costs the wearer nothing. The streamed text is the same
+ * either way; a switch only adds a `fallback` block that this client ignores.
  */
 class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistry()) {
 
@@ -46,7 +53,8 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
 
   private suspend fun streamReply(conversation: Conversation, onChunk: (String) -> Unit): String {
     val reply = StringBuilder()
-    client.messages().createStreaming(buildParams(conversation.snapshot())).use { response ->
+    var refused = false
+    client.beta().messages().createStreaming(buildParams(conversation.snapshot())).use { response ->
       val events = response.stream().iterator()
       while (events.hasNext()) {
         currentCoroutineContext().ensureActive()
@@ -57,20 +65,28 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
             onChunk(textDelta.text())
           }
         }
+        event.messageDelta().ifPresent { messageDelta ->
+          if (messageDelta.delta().stopReason().orElse(null) == BetaStopReason.REFUSAL) {
+            refused = true
+          }
+        }
       }
     }
-    val text = reply.toString()
-    conversation.addAssistantText(text)
-    return text
+    return finish(conversation, reply.toString(), refused, onChunk)
   }
 
   private suspend fun loopWithTools(conversation: Conversation, onChunk: (String) -> Unit): String {
     var spoken = ""
     repeat(MAX_TOOL_ROUNDS) {
       currentCoroutineContext().ensureActive()
-      val response: Message = client.messages().create(buildParams(conversation.snapshot()))
+      val response: BetaMessage = client.beta().messages().create(buildParams(conversation.snapshot()))
+      val stopReason = response.stopReason().orElse(null)
 
       val text = response.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString(" ")
+      if (stopReason == BetaStopReason.REFUSAL) {
+        if (text.isNotBlank()) onChunk(text)
+        return finish(conversation, text, refused = true, onChunk)
+      }
       if (text.isNotBlank()) {
         spoken = text
         onChunk(text)
@@ -80,11 +96,11 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
       // orphan the tool_result that follows.
       conversation.addRaw(response.toParam())
 
-      if (response.stopReason().orElse(null) != StopReason.TOOL_USE) {
+      if (stopReason != BetaStopReason.TOOL_USE) {
         return spoken
       }
 
-      val results = mutableListOf<ContentBlockParam>()
+      val results = mutableListOf<BetaContentBlockParam>()
       for (block in response.content()) {
         val toolUse = block.toolUse().orElse(null) ?: continue
         val tool = tools.find(toolUse.name())
@@ -96,8 +112,8 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
                   .fold({ it to false }, { error -> (error.message ?: "falhou") to true })
             }
         results.add(
-            ContentBlockParam.ofToolResult(
-                ToolResultBlockParam.builder()
+            BetaContentBlockParam.ofToolResult(
+                BetaToolResultBlockParam.builder()
                     .toolUseId(toolUse.id())
                     .content(output)
                     .isError(failed)
@@ -105,29 +121,53 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
       }
 
       // Every tool_result for one assistant turn goes back in a single user message.
-      conversation.addRaw(MessageParam.ofUserOfContentBlockParams(results))
+      conversation.addRaw(BetaMessageParam.ofUserOfContentBlockParams(results))
     }
     Log.w(TAG, "Tool loop hit $MAX_TOOL_ROUNDS rounds without settling")
     return spoken
   }
 
-  private fun buildParams(history: List<MessageParam>): MessageCreateParams {
+  /**
+   * Records the reply and returns what was spoken. When every model in the fallback chain declined,
+   * the wearer hears [RefusalNotice.LINE] instead of silence or a sentence cut off mid-way.
+   */
+  private fun finish(
+      conversation: Conversation,
+      text: String,
+      refused: Boolean,
+      onChunk: (String) -> Unit,
+  ): String {
+    val spoken = if (refused) RefusalNotice.appendTo(text) else text
+    if (refused) {
+      Log.w(TAG, "Request declined by every model in the fallback chain")
+      onChunk(" " + RefusalNotice.LINE)
+    }
+    conversation.addAssistantText(spoken)
+    return spoken
+  }
+
+  private fun buildParams(history: List<BetaMessageParam>): MessageCreateParams {
     val builder =
         MessageCreateParams.builder()
-            .model(MODEL)
+            .model(Model.CLAUDE_OPUS_5_5)
             .maxTokens(MAX_TOKENS)
             // The system prompt is byte-identical on every turn, so it caches cleanly and the
             // volatile part of the request (the conversation) sits after the breakpoint.
-            .systemOfTextBlockParams(
+            .systemOfBetaTextBlockParams(
                 listOf(
-                    TextBlockParam.builder()
+                    BetaTextBlockParam.builder()
                         .text(SystemPrompt.VOICE)
-                        .cacheControl(CacheControlEphemeral.builder().build())
+                        .cacheControl(BetaCacheControlEphemeral.builder().build())
                         .build()))
-            .thinking(ThinkingConfigAdaptive.builder().build())
-            // Spoken answers are short and latency matters more than depth here. Raise this if
-            // you start asking the glasses harder questions.
-            .outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.LOW).build())
+            .thinking(BetaThinkingConfigAdaptive.builder().build())
+            // Spoken answers are short and latency matters more than depth here. Set explicitly:
+            // Opus 5.5 defaults to medium. Raise it if you start asking the glasses harder
+            // questions.
+            .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+            // On a policy decline the API reruns the request on the model it picks for that
+            // refusal category, instead of returning an empty answer.
+            .fallbacksDefault()
+            .addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
             .messages(history)
 
     tools.definitions().forEach { builder.addTool(it) }
@@ -136,8 +176,18 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
 
   private companion object {
     const val TAG = "ClaudeClient"
-    const val MODEL = "claude-opus-5"
-    const val MAX_TOKENS = 2_000L
+    // Adaptive thinking spends from this budget too, so a tight cap can cut a reply mid-sentence.
+    // Spoken replies stay short because the system prompt asks for it; unused room costs nothing.
+    const val MAX_TOKENS = 16_000L
     const val MAX_TOOL_ROUNDS = 5
   }
+}
+
+/** What the wearer hears when no model in the chain would answer. */
+object RefusalNotice {
+  const val LINE = "Essa eu prefiro não responder."
+
+  /** Keeps whatever was already spoken and closes it with [LINE]. */
+  fun appendTo(partial: String): String =
+      if (partial.isBlank()) LINE else partial.trimEnd() + " " + LINE
 }

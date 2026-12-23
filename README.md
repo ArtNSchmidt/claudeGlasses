@@ -10,7 +10,7 @@ Um app Android que coloca o Claude dentro dos seus óculos. Você diz
          ↓
   (se a pergunta for visual)      foto da câmera dos óculos
          ↓
-  Messages API                    claude-opus-5, streaming
+  Messages API                    claude-opus-5-5, streaming
          ↓
   TTS do Android → A2DP           você ouve nas hastes
          ↓
@@ -209,12 +209,17 @@ espera.
 
 ## Custos
 
-`claude-opus-5` a US$ 5 / MTok de entrada e US$ 25 / MTok de saída. Uma pergunta falada
+`claude-opus-5-5` a US$ 4 / MTok de entrada e US$ 20 / MTok de saída. Uma pergunta falada
 típica com resposta curta fica na casa de poucos centavos de dólar; perguntas com foto
 custam mais, porque a imagem entra como tokens de entrada. O system prompt usa cache, então
 não é recobrado a cada turno da mesma conversa.
 
-Se quiser baratear, `claude-sonnet-5` é a troca óbvia — mude `MODEL` em `ClaudeClient`.
+Se quiser baratear, `claude-sonnet-5-5` (US$ 2 / US$ 10) é a troca óbvia — mude o `model(...)` em
+`ClaudeClient.buildParams`.
+
+Se o filtro de segurança do modelo recusar uma pergunta, a API refaz o pedido em outro modelo
+na mesma chamada (fallback do lado do servidor, beta). Se todos recusarem, você ouve "Essa eu
+prefiro não responder." em vez de silêncio.
 
 ## Quando não funcionar
 

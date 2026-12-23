@@ -1,10 +1,10 @@
 package com.arturschmidt.claudeglasses.claude
 
-import com.anthropic.models.messages.Base64ImageSource
-import com.anthropic.models.messages.ContentBlockParam
-import com.anthropic.models.messages.ImageBlockParam
-import com.anthropic.models.messages.MessageParam
-import com.anthropic.models.messages.TextBlockParam
+import com.anthropic.models.beta.messages.BetaBase64ImageSource
+import com.anthropic.models.beta.messages.BetaContentBlockParam
+import com.anthropic.models.beta.messages.BetaImageBlockParam
+import com.anthropic.models.beta.messages.BetaMessageParam
+import com.anthropic.models.beta.messages.BetaTextBlockParam
 
 /**
  * Rolling conversation history, so follow-ups like "e quanto custa?" resolve against what was
@@ -16,13 +16,13 @@ import com.anthropic.models.messages.TextBlockParam
  */
 class Conversation(private val maxTurns: Int = 12) {
 
-  private val messages = mutableListOf<MessageParam>()
+  private val messages = mutableListOf<BetaMessageParam>()
 
-  @Synchronized fun snapshot(): List<MessageParam> = messages.toList()
+  @Synchronized fun snapshot(): List<BetaMessageParam> = messages.toList()
 
   @Synchronized
   fun addUserText(text: String) {
-    messages.add(MessageParam.ofUser(text))
+    messages.add(BetaMessageParam.ofUser(text))
     trim()
   }
 
@@ -30,31 +30,31 @@ class Conversation(private val maxTurns: Int = 12) {
   @Synchronized
   fun addUserTextWithImage(text: String, jpegBase64: String) {
     val image =
-        ImageBlockParam.builder()
+        BetaImageBlockParam.builder()
             .source(
-                Base64ImageSource.builder()
-                    .mediaType(Base64ImageSource.MediaType.IMAGE_JPEG)
+                BetaBase64ImageSource.builder()
+                    .mediaType(BetaBase64ImageSource.MediaType.IMAGE_JPEG)
                     .data(jpegBase64)
                     .build())
             .build()
     messages.add(
-        MessageParam.ofUserOfContentBlockParams(
+        BetaMessageParam.ofUserOfContentBlockParams(
             listOf(
-                ContentBlockParam.ofImage(image),
-                ContentBlockParam.ofText(TextBlockParam.builder().text(text).build()))))
+                BetaContentBlockParam.ofImage(image),
+                BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(text).build()))))
     trim()
   }
 
   @Synchronized
   fun addAssistantText(text: String) {
     if (text.isBlank()) return
-    messages.add(MessageParam.ofAssistant(text))
+    messages.add(BetaMessageParam.ofAssistant(text))
     trim()
   }
 
   /** Used by the tool loop, which has to replay assistant and tool_result blocks verbatim. */
   @Synchronized
-  fun addRaw(message: MessageParam) {
+  fun addRaw(message: BetaMessageParam) {
     messages.add(message)
     trim()
   }
@@ -71,7 +71,7 @@ class Conversation(private val maxTurns: Int = 12) {
   private fun trim() {
     while (messages.size > maxTurns * 2) {
       messages.removeAt(0)
-      while (messages.isNotEmpty() && messages[0].role() != MessageParam.Role.USER) {
+      while (messages.isNotEmpty() && !messages[0].isUser()) {
         messages.removeAt(0)
       }
     }
