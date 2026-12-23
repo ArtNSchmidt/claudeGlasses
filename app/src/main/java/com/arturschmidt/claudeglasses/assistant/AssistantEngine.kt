@@ -6,12 +6,10 @@ import android.content.pm.PackageManager
 import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
-import com.arturschmidt.claudeglasses.BuildConfig
 import com.arturschmidt.claudeglasses.audio.SentenceChunker
 import com.arturschmidt.claudeglasses.audio.Speaker
-import com.arturschmidt.claudeglasses.claude.ClaudeClient
 import com.arturschmidt.claudeglasses.claude.Conversation
-import com.arturschmidt.claudeglasses.claude.ToolRegistry
+import com.arturschmidt.claudeglasses.claude.Responder
 import com.arturschmidt.claudeglasses.wearables.EyesController
 import com.arturschmidt.claudeglasses.wearables.SpeechController
 import com.arturschmidt.claudeglasses.wearables.VoiceInvocationController
@@ -55,7 +53,10 @@ data class Exchange(val fromWearer: Boolean, val text: String, val sawPhoto: Boo
  * Lives for the life of the process rather than the Activity, because the whole point is to work
  * with the phone in a pocket and the screen off.
  */
-class AssistantEngine(private val appContext: Context) {
+class AssistantEngine(
+    private val appContext: Context,
+    responderFactory: () -> Responder,
+) {
 
   private val scope = CoroutineScope(SupervisorJob())
 
@@ -66,12 +67,7 @@ class AssistantEngine(private val appContext: Context) {
   private val conversation = Conversation()
   // Lazy so a missing key surfaces as a spoken error on the first question rather than as a
   // crash at process start, when nobody is looking at the phone.
-  private val claude by lazy {
-    check(BuildConfig.ANTHROPIC_API_KEY.isNotBlank()) {
-      "anthropic_api_key nao esta em local.properties"
-    }
-    ClaudeClient(BuildConfig.ANTHROPIC_API_KEY, ToolRegistry(enabled = false))
-  }
+  private val responder by lazy(responderFactory)
 
   private val voice = VoiceInvocationController(scope) { wake() }
 
@@ -233,7 +229,7 @@ class AssistantEngine(private val appContext: Context) {
             val chunker = SentenceChunker()
             val spoken =
                 try {
-                  claude.reply(conversation) { delta ->
+                  responder.reply(conversation) { delta ->
                     chunker.push(delta).forEach { chunk ->
                       _phase.value = AssistantPhase.SPEAKING
                       speaker.enqueue(chunk)

@@ -34,18 +34,13 @@ import kotlinx.coroutines.withContext
  * the same round trip, so a false positive costs the wearer nothing. The streamed text is the same
  * either way; a switch only adds a `fallback` block that this client ignores.
  */
-class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistry()) {
+class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistry()) : Responder {
 
   private val client: AnthropicClient =
       AnthropicOkHttpClient.builder().apiKey(apiKey).build()
 
-  /**
-   * Answers the conversation as it currently stands and appends Claude's reply to it.
-   *
-   * [onChunk] is called from a background thread with speakable fragments, in order. Cancelling
-   * the calling coroutine aborts mid-reply, which is what barge-in relies on.
-   */
-  suspend fun reply(conversation: Conversation, onChunk: (String) -> Unit): String =
+  /** [onChunk] is called from a background thread. Barge-in relies on cancellation aborting. */
+  override suspend fun reply(conversation: Conversation, onChunk: (String) -> Unit): String =
       withContext(Dispatchers.IO) {
         if (tools.isEmpty()) streamReply(conversation, onChunk)
         else loopWithTools(conversation, onChunk).also { conversation.dropThinking() }
