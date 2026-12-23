@@ -13,6 +13,7 @@ import androidx.core.view.WindowCompat
 import com.arturschmidt.claudeglasses.assistant.AssistantEngine
 import com.arturschmidt.claudeglasses.ui.AssistantScreen
 import com.meta.wearable.dat.core.Wearables
+import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.voiceinvocations.isVoiceInvocationsIntent
 
@@ -27,10 +28,18 @@ class MainActivity : ComponentActivity() {
   private val engine: AssistantEngine
     get() = (application as ClaudeGlassesApp).engine
 
+  /** The contract's result does not say which permission it answers, so remember it here. */
+  private var requestedDevicePermission: Permission? = null
+
   private val devicePermissionLauncher =
       registerForActivityResult(Wearables.RequestPermissionContract()) { result ->
+        val permission = requestedDevicePermission
+        requestedDevicePermission = null
         result.onSuccess { status ->
-          if (status == PermissionStatus.Granted) engine.wake()
+          if (status == PermissionStatus.Granted) {
+            permission?.let { engine.onPermissionGranted(it) }
+            engine.wake()
+          }
         }
       }
 
@@ -53,11 +62,17 @@ class MainActivity : ComponentActivity() {
       AssistantScreen(
           engine = engine,
           onRegister = { engine.startRegistration(this) },
-          onRequestPermission = { permission -> devicePermissionLauncher.launch(permission) },
+          onRequestPermission = ::requestDevicePermission,
       )
     }
 
     handleLaunch(intent)
+  }
+
+  /** Opens the Meta AI flow that grants [permission] on the glasses. */
+  private fun requestDevicePermission(permission: Permission) {
+    requestedDevicePermission = permission
+    devicePermissionLauncher.launch(permission)
   }
 
   /**

@@ -107,6 +107,7 @@ class AssistantEngine(private val appContext: Context) {
 
   fun startRegistration(activity: android.app.Activity) = wearables.startRegistration(activity)
 
+  /** Clears the pending-permission prompt once [permission] is known to be granted. */
   fun onPermissionGranted(permission: Permission) {
     if (_missingPermission.value == permission) _missingPermission.value = null
   }
@@ -144,6 +145,7 @@ class AssistantEngine(private val appContext: Context) {
         _phase.value = AssistantPhase.IDLE
         return@launch
       }
+      onPermissionGranted(Permission.MICROPHONE)
 
       val session = wearables.awaitStartedSession()
       if (session == null) {
@@ -268,6 +270,7 @@ class AssistantEngine(private val appContext: Context) {
       _errors.emit("Falta a permissao de camera no app Meta AI.")
       return null
     }
+    onPermissionGranted(Permission.CAMERA)
     val session = wearables.session.value ?: return null
     return eyes.capture(session)
   }
