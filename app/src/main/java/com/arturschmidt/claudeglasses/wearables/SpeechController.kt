@@ -48,6 +48,14 @@ class SpeechController(
   private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
   val errors: SharedFlow<String> = _errors.asSharedFlow()
 
+  private val _listeningEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+  /**
+   * Fires when the glasses stop recognizing on their own. They cap a speech session (about 60 s
+   * on Ray-Ban Meta, seen as "Speech session completed" in the SDK log); after that the microphone
+   * is off and no transcription will come, however long the app keeps waiting.
+   */
+  val listeningEnded: SharedFlow<Unit> = _listeningEnded.asSharedFlow()
+
   private var speech: Speech? = null
   private val jobs = mutableListOf<Job>()
 
@@ -77,7 +85,20 @@ class SpeechController(
             onResult(result.text, result.isFinal)
           }
         }
-    jobs += scope.launch { attached.state.collect { _state.value = it } }
+    // detach() cancels this collector before stopping, so a STOPPED that reaches it after STARTED
+    // came from the glasses, not from us.
+    jobs +=
+        scope.launch {
+          var started = false
+          attached.state.collect { state ->
+            _state.value = state
+            if (state == SpeechState.STARTED) started = true
+            if (state == SpeechState.STOPPED && started) {
+              started = false
+              _listeningEnded.tryEmit(Unit)
+            }
+          }
+        }
     jobs += scope.launch { attached.errors.collect { error -> error?.let { report(it) } } }
 
     speech = attached

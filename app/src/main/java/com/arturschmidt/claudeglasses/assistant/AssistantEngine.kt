@@ -92,6 +92,8 @@ class AssistantEngine(
   val glassesUpdateRequired = wearables.glassesUpdateRequired
 
   private var turnJob: Job? = null
+  /** Set when the glasses stop listening mid-reply; the turn then ends in sleep, not LISTENING. */
+  @Volatile private var glassesStoppedListening = false
   private var sleepJob: Job? = null
 
   init {
@@ -99,6 +101,7 @@ class AssistantEngine(
     scope.launch { speech.errors.collect { _errors.emit(it) } }
     scope.launch { wearables.errors.collect { _errors.emit(it) } }
     scope.launch { wearables.sessionLost.collect { onSessionLost() } }
+    scope.launch { speech.listeningEnded.collect { onListeningEnded() } }
   }
 
   /** Call once the SDK is initialized. Safe to call again. */
@@ -159,6 +162,7 @@ class AssistantEngine(
         return@launch
       }
 
+      glassesStoppedListening = false
       speech.setMuted(false)
       _phase.value = AssistantPhase.LISTENING
       armSleepTimer()
@@ -187,6 +191,22 @@ class AssistantEngine(
     if (_phase.value == AssistantPhase.IDLE || _phase.value == AssistantPhase.CONNECTING) return
     _errors.emit("A conexão com os óculos caiu. Diga \"Hey Meta, start Claude\" para recomeçar.")
     sleep()
+  }
+
+  /**
+   * The glasses ended speech recognition on their own. Staying in LISTENING would be a lie: the
+   * microphone is off, no question can arrive, and the wake phrase would be ignored because the
+   * engine believes it is already awake. So go to sleep - right away, or once the reply in flight
+   * has been spoken.
+   */
+  private fun onListeningEnded() {
+    when (_phase.value) {
+      AssistantPhase.LISTENING -> sleep()
+      AssistantPhase.THINKING,
+      AssistantPhase.SPEAKING -> glassesStoppedListening = true
+      AssistantPhase.IDLE,
+      AssistantPhase.CONNECTING -> Unit
+    }
   }
 
   fun clearConversation() {
@@ -260,8 +280,12 @@ class AssistantEngine(
             if (spoken.isNotBlank()) append(Exchange(fromWearer = false, text = spoken))
 
             awaitSilence()
-            _phase.value = AssistantPhase.LISTENING
-            armSleepTimer()
+            if (glassesStoppedListening) {
+              sleep()
+            } else {
+              _phase.value = AssistantPhase.LISTENING
+              armSleepTimer()
+            }
           } finally {
             // Also runs when the turn is cancelled mid-reply; without it the microphone would
             // stay muted and the assistant would go deaf until the next wake.
