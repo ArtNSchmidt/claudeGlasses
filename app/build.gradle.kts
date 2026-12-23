@@ -99,6 +99,8 @@ dependencies {
   implementation(libs.anthropic.java)
 
   testImplementation(libs.junit)
+  // Android's org.json is a stub in JVM unit tests; this is the real implementation.
+  testImplementation(libs.org.json)
 
   // Simulated glasses for instrumented tests. Nothing in the app uses it, so it stays out of the
   // APK, along with the DUMP permission and test server it would bring.

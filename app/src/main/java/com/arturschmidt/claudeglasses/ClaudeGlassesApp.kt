@@ -9,7 +9,13 @@ import com.arturschmidt.claudeglasses.assistant.AssistantEngine
 import com.arturschmidt.claudeglasses.claude.ClaudeClient
 import com.arturschmidt.claudeglasses.claude.Responder
 import com.arturschmidt.claudeglasses.claude.ToolRegistry
+import com.arturschmidt.claudeglasses.history.ConversationArchive
 import com.meta.wearable.dat.core.Wearables
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,8 +27,17 @@ open class ClaudeGlassesApp : Application() {
   /** Null until [startWearables] has run, which waits for the Bluetooth grant. */
   val engine: StateFlow<AssistantEngine?> = _engine.asStateFlow()
 
+  /** Past conversations, on the phone. Ready before anything else, the UI reads it at once. */
+  lateinit var archive: ConversationArchive
+    private set
+
+  private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
   override fun onCreate() {
     super.onCreate()
+    archive = ConversationArchive(File(filesDir, "conversations.json"))
+    // A conversation the previous process was still in goes to the history; each start is fresh.
+    archive.recoverInterrupted()
     // On a fresh install the grant is not there yet; MainActivity asks for it and then calls
     // startWearables(). Every later cold start, including one from "Hey Meta", starts here.
     if (hasBluetoothPermission()) startWearables()
@@ -48,10 +63,20 @@ open class ClaudeGlassesApp : Application() {
     }
 
     val created = AssistantEngine(this, ::createResponder)
+    // Written as it grows, so nothing is lost if Android kills the app with the screen off.
+    ioScope.launch { created.transcript.collect { archive.saveCurrent(it) } }
     // The wake-phrase stream is app-scoped and needs no device session, so it goes up now and
     // stays up: "Hey Meta, start Claude" has to work from a cold app.
     created.listenForWakePhrase()
     _engine.value = created
+  }
+
+  /** Files the current conversation in the history and starts a blank one. */
+  fun newConversation() {
+    val engine = _engine.value ?: return
+    archive.saveCurrent(engine.transcript.value)
+    archive.archiveCurrent()
+    engine.clearConversation()
   }
 
   /**
