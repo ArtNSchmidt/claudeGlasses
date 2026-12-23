@@ -2,11 +2,13 @@ package com.arturschmidt.claudeglasses
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.arturschmidt.claudeglasses.assistant.AssistantEngine
 import com.arturschmidt.claudeglasses.ui.AssistantScreen
@@ -35,13 +37,17 @@ class MainActivity : ComponentActivity() {
   private val notificationLauncher =
       registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+  // The notification prompt waits for this one, so the two system dialogs never stack.
+  private val bluetoothLauncher =
+      registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        requestNotificationPermission()
+      }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     WindowCompat.setDecorFitsSystemWindows(window, false)
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-    }
+    requestBluetoothPermission()
 
     setContent {
       AssistantScreen(
@@ -53,6 +59,31 @@ class MainActivity : ComponentActivity() {
 
     handleLaunch(intent)
   }
+
+  /**
+   * BLUETOOTH_CONNECT is what lets the DAT SDK reach the glasses, and on Android 14+ it is also the
+   * runtime grant the connectedDevice foreground service requires: without it startForeground
+   * throws and the first wake would crash the app.
+   */
+  private fun requestBluetoothPermission() {
+    if (isGranted(Manifest.permission.BLUETOOTH_CONNECT)) {
+      requestNotificationPermission()
+    } else {
+      bluetoothLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+  }
+
+  private fun requestNotificationPermission() {
+    if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !isGranted(Manifest.permission.POST_NOTIFICATIONS)
+    ) {
+      notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
+
+  private fun isGranted(permission: String): Boolean =
+      ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
   /** A warm launch from "Hey Meta" arrives here, not in onCreate. */
   override fun onNewIntent(intent: Intent) {

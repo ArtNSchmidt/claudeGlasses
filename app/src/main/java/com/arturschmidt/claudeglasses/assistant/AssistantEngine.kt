@@ -1,8 +1,11 @@
 package com.arturschmidt.claudeglasses.assistant
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Base64
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.arturschmidt.claudeglasses.BuildConfig
 import com.arturschmidt.claudeglasses.audio.SentenceChunker
 import com.arturschmidt.claudeglasses.audio.Speaker
@@ -123,6 +126,12 @@ class AssistantEngine(private val appContext: Context) {
       speaker.stop()
     }
     if (_phase.value == AssistantPhase.CONNECTING || _phase.value == AssistantPhase.LISTENING) {
+      return
+    }
+
+    if (!hasBluetoothPermission()) {
+      // Starting the connectedDevice service without this grant throws on Android 14+.
+      _errors.tryEmit("Permita o acesso a dispositivos próximos (Bluetooth) ao abrir o app.")
       return
     }
 
@@ -248,6 +257,10 @@ class AssistantEngine(private val appContext: Context) {
           }
         }
   }
+
+  private fun hasBluetoothPermission(): Boolean =
+      ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) ==
+          PackageManager.PERMISSION_GRANTED
 
   private suspend fun capturePhoto(): ByteArray? {
     if (!wearables.isGranted(Permission.CAMERA)) {
