@@ -8,6 +8,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,12 @@ class Speaker(private val context: Context) {
   val isSpeaking: StateFlow<Boolean> = _state.asStateFlow()
 
   private val utteranceCounter = AtomicLong(0)
+  /**
+   * Utterances queued and not yet finished. TextToSpeech.isSpeaking() can still read true inside
+   * the last onDone callback, which left this stuck at "speaking" and held the turn open until the
+   * 90 s ceiling; counting our own utterances does not have that race.
+   */
+  private val pending = AtomicInteger(0)
   private var tts: TextToSpeech? = null
 
   /** Idempotent. Resolves once the engine is usable, or false if it never initializes. */
@@ -75,19 +82,17 @@ class Speaker(private val context: Context) {
             _state.value = true
           }
 
-          override fun onDone(utteranceId: String?) {
-            _state.value = engine.isSpeaking
-          }
+          override fun onDone(utteranceId: String?) = finished()
 
           @Deprecated("Required by the base class", ReplaceWith(""))
-          override fun onError(utteranceId: String?) {
-            _state.value = engine.isSpeaking
-          }
+          override fun onError(utteranceId: String?) = finished()
 
           override fun onError(utteranceId: String?, errorCode: Int) {
             Log.w(TAG, "TTS error $errorCode on $utteranceId")
-            _state.value = engine.isSpeaking
+            finished()
           }
+
+          override fun onStop(utteranceId: String?, interrupted: Boolean) = finished()
         })
 
     tts = engine
@@ -103,14 +108,23 @@ class Speaker(private val context: Context) {
       Log.w(TAG, "enqueue before warmUp; dropping \"$trimmed\"")
       return
     }
+    pending.incrementAndGet()
     _state.value = true
-    engine.speak(trimmed, TextToSpeech.QUEUE_ADD, null, "claude-${utteranceCounter.incrementAndGet()}")
+    val queued =
+        engine.speak(
+            trimmed, TextToSpeech.QUEUE_ADD, null, "claude-${utteranceCounter.incrementAndGet()}")
+    if (queued != TextToSpeech.SUCCESS) finished()
   }
 
   /** Cuts off the current reply — used for barge-in when the wearer starts talking again. */
   fun stop() {
     tts?.stop()
+    pending.set(0)
     _state.value = false
+  }
+
+  private fun finished() {
+    _state.value = pending.updateAndGet { (it - 1).coerceAtLeast(0) } > 0
   }
 
   /**
@@ -128,6 +142,7 @@ class Speaker(private val context: Context) {
     tts?.stop()
     tts?.shutdown()
     tts = null
+    pending.set(0)
     _state.value = false
   }
 
