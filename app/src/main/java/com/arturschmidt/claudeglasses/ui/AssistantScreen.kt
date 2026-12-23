@@ -51,8 +51,10 @@ fun AssistantScreen(
     engine: AssistantEngine,
     onRegister: () -> Unit,
     onRequestPermission: (Permission) -> Unit,
+    onOpenGlassesUpdate: () -> Unit,
 ) {
   val phase by engine.phase.collectAsStateWithLifecycle()
+  val glassesUpdateRequired by engine.glassesUpdateRequired.collectAsStateWithLifecycle()
   val transcript by engine.transcript.collectAsStateWithLifecycle()
   val partial by engine.partialTranscript.collectAsStateWithLifecycle()
   val registration by engine.registrationState.collectAsStateWithLifecycle()
@@ -82,6 +84,17 @@ fun AssistantScreen(
                     "Estado atual: " + registration.name,
             actionLabel = "Conectar",
             onAction = onRegister,
+        )
+      }
+
+      if (glassesUpdateRequired) {
+        SetupCard(
+            title = "Atualize o app dos óculos",
+            body =
+                "Os óculos precisam de uma atualização para falar com este app. O Meta AI abre " +
+                    "a tela certa; depois de atualizar, toque em Acordar de novo.",
+            actionLabel = "Atualizar",
+            onAction = onOpenGlassesUpdate,
         )
       }
 

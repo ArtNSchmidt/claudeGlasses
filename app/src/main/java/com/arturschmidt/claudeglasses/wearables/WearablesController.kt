@@ -8,6 +8,7 @@ import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.DatError
+import com.meta.wearable.dat.core.types.DeviceSessionError
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,13 @@ class WearablesController(
   private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
   val errors: SharedFlow<String> = _errors.asSharedFlow()
 
+  private val _glassesUpdateRequired = MutableStateFlow(false)
+  /**
+   * True once a session was refused because the DAT app on the glasses is too old. Only Meta AI
+   * can update it; [openGlassesAppUpdate] takes the wearer to that screen.
+   */
+  val glassesUpdateRequired: StateFlow<Boolean> = _glassesUpdateRequired.asStateFlow()
+
   private val _sessionLost = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
   /**
    * Fires when the glasses end the session on their own (folded, taken off, out of range), as
@@ -55,6 +63,13 @@ class WearablesController(
   fun startRegistration(activity: Activity) = Wearables.startRegistration(activity)
 
   fun startUnregistration(activity: Activity) = Wearables.startUnregistration(activity)
+
+  /** Opens Meta AI on the page that updates the DAT app on the glasses. */
+  fun openGlassesAppUpdate(activity: Activity) {
+    Wearables.openDATGlassesAppUpdate(activity).onFailure { error, _ ->
+      report(error, "Não consegui abrir a atualização no Meta AI")
+    }
+  }
 
   /**
    * Asks Meta AI whether [permission] is granted. A failed check is not a refusal: reporting it as
@@ -127,7 +142,10 @@ class WearablesController(
               }
             }
         when (settled) {
-          DeviceSessionState.STARTED -> created
+          DeviceSessionState.STARTED -> {
+            _glassesUpdateRequired.value = false
+            created
+          }
           DeviceSessionState.STOPPED -> null
           else -> {
             report("Os óculos não responderam. Estão conectados e desdobrados?")
@@ -157,6 +175,9 @@ class WearablesController(
 
   /** Logs the SDK's English description and shows the wearer the localized one. */
   private fun report(error: DatError, prefix: String? = null) {
+    if (error == DeviceSessionError.DAT_APP_ON_THE_GLASSES_UPDATE_REQUIRED) {
+      _glassesUpdateRequired.value = true
+    }
     Log.w(TAG, listOfNotNull(prefix, error.description).joinToString(": "))
     val shown = error.getLocalizedDescription(appContext)
     _errors.tryEmit(if (prefix == null) shown else "$prefix: $shown")

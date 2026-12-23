@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
             engine = started,
             onRegister = { started.startRegistration(this) },
             onRequestPermission = ::requestDevicePermission,
+            onOpenGlassesUpdate = { started.openGlassesAppUpdate(this) },
         )
       }
     }

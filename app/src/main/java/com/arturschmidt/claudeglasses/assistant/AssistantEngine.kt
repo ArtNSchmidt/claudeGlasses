@@ -89,6 +89,7 @@ class AssistantEngine(
   val devices = wearables.devices
   val sessionState = wearables.sessionState
   val partialTranscript = speech.partial
+  val glassesUpdateRequired = wearables.glassesUpdateRequired
 
   private var turnJob: Job? = null
   private var sleepJob: Job? = null
@@ -104,6 +105,8 @@ class AssistantEngine(
   fun listenForWakePhrase() = voice.start()
 
   fun startRegistration(activity: android.app.Activity) = wearables.startRegistration(activity)
+
+  fun openGlassesAppUpdate(activity: android.app.Activity) = wearables.openGlassesAppUpdate(activity)
 
   /** Clears the pending-permission prompt once [permission] is known to be granted. */
   fun onPermissionGranted(permission: Permission) {
