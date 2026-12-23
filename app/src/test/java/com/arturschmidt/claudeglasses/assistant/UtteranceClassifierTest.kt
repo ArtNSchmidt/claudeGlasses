@@ -23,8 +23,21 @@ class UtteranceClassifierTest {
   }
 
   @Test
+  fun `asking whether Claude can see takes a photo`() {
+    assertTrue(UtteranceClassifier.wantsToSee("Você vê o que eu vejo?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Você consegue ver isso?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Tá vendo isso aqui?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Que lugar é esse?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Tira uma foto e me diz o que é"))
+    assertTrue(UtteranceClassifier.wantsToSee("O que tem na minha frente?"))
+    assertTrue(UtteranceClassifier.wantsToSee("Can you see this?"))
+  }
+
+  @Test
   fun `an ordinary question does not ask for a photo`() {
     assertFalse(UtteranceClassifier.wantsToSee("Quanto e dois mais dois?"))
+    assertFalse(UtteranceClassifier.wantsToSee("Que horas são?"))
+    assertFalse(UtteranceClassifier.wantsToSee("Me lembra de comprar pão"))
   }
 
   @Test
