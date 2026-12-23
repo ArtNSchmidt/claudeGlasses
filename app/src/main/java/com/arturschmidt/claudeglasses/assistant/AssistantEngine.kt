@@ -137,14 +137,16 @@ class AssistantEngine(
     AssistantService.start(appContext)
     scope.launch {
       _phase.value = AssistantPhase.CONNECTING
-      if (!ensureGranted(Permission.MICROPHONE, "microfone")) {
+      val session = wearables.awaitStartedSession()
+      if (session == null) {
         _phase.value = AssistantPhase.IDLE
         return@launch
       }
 
-      val session = wearables.awaitStartedSession()
-      if (session == null) {
-        _phase.value = AssistantPhase.IDLE
+      // Only now: the SDK reads grants off the glasses, so with no session up the check fails
+      // instead of answering, and that failure used to read as "missing microphone permission".
+      if (!ensureGranted(Permission.MICROPHONE, "microfone")) {
+        sleep()
         return@launch
       }
 
@@ -266,8 +268,9 @@ class AssistantEngine(
   }
 
   /**
-   * True when [permission] is granted. Otherwise tells the phone why: a refusal raises the
-   * "Conceder" card, a failed check reports the SDK's reason and leaves the card alone.
+   * False only when Meta AI answers that [permission] is not granted; that raises the "Conceder"
+   * card. A check that cannot be read is not a refusal, so the turn goes ahead: if the grant really
+   * is missing, adding the capability fails with the SDK's own message.
    */
   private suspend fun ensureGranted(permission: Permission, label: String): Boolean =
       when (val check = wearables.checkPermission(permission)) {
@@ -281,8 +284,8 @@ class AssistantEngine(
           false
         }
         is PermissionCheck.Failed -> {
-          _errors.emit("Não consegui confirmar a permissão de $label: ${check.reason}")
-          false
+          Log.w(TAG, "Could not read the $label grant, trying anyway: ${check.reason}")
+          true
         }
       }
 
