@@ -16,10 +16,18 @@ object UtteranceClassifier {
     return VISION_CUES.any { normalized.contains(it) }
   }
 
-  /** True when the wearer is ending the conversation rather than asking something. */
+  /**
+   * True when the whole utterance is a sign-off ("valeu", "muito obrigado, Claude") rather than a
+   * question that happens to contain one ("a que horas o voo chega?").
+   *
+   * Filler words are peeled off both ends and what remains must be exactly a dismissal phrase.
+   */
   fun isDismissal(utterance: String): Boolean {
-    val normalized = normalize(utterance).trim().trimEnd('.', '!', '?')
-    return DISMISSALS.any { normalized == it || normalized.endsWith(" $it") }
+    val words = normalize(utterance).split(NON_WORD).filter { it.isNotEmpty() }
+    val start = words.indexOfFirst { it !in FILLERS }
+    if (start < 0) return false
+    val end = words.indexOfLast { it !in FILLERS }
+    return words.subList(start, end + 1).joinToString(" ") in DISMISSALS
   }
 
   /**
@@ -30,6 +38,7 @@ object UtteranceClassifier {
       Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD).replace(DIACRITICS, "")
 
   private val DIACRITICS = Regex("\\p{Mn}+")
+  private val NON_WORD = Regex("[^a-z0-9]+")
 
   /** Phrases that mean "take a photo first and answer about it". Written without accents. */
   private val VISION_CUES =
@@ -56,5 +65,9 @@ object UtteranceClassifier {
       )
 
   private val DISMISSALS =
-      listOf("obrigado", "obrigada", "valeu", "tchau", "chega", "pode parar", "para", "cancela")
+      setOf("obrigado", "obrigada", "valeu", "tchau", "chega", "pode parar", "para", "cancela")
+
+  /** Words that can surround a sign-off without changing it: "ok, valeu, Claude". */
+  private val FILLERS =
+      setOf("ok", "okay", "ta", "beleza", "entao", "e", "isso", "so", "muito", "claude", "por", "enquanto")
 }

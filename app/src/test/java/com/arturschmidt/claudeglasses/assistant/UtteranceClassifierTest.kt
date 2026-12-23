@@ -35,7 +35,21 @@ class UtteranceClassifierTest {
   }
 
   @Test
+  fun `a dismissal wrapped in filler words still ends the conversation`() {
+    assertTrue(UtteranceClassifier.isDismissal("Muito obrigado, Claude."))
+    assertTrue(UtteranceClassifier.isDismissal("É isso, valeu"))
+    assertTrue(UtteranceClassifier.isDismissal("Chega por enquanto"))
+  }
+
+  @Test
   fun `a real question is not a dismissal`() {
     assertFalse(UtteranceClassifier.isDismissal("Qual a previsao do tempo?"))
+  }
+
+  @Test
+  fun `a question that merely ends on a dismissal word is not a dismissal`() {
+    assertFalse(UtteranceClassifier.isDismissal("A que horas o voo chega?"))
+    assertFalse(UtteranceClassifier.isDismissal("Em que ponto o ônibus para?"))
+    assertFalse(UtteranceClassifier.isDismissal("Como se diz obrigado"))
   }
 }
