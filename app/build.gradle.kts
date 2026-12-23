@@ -77,9 +77,12 @@ dependencies {
   implementation(libs.mwdat.core)
   implementation(libs.mwdat.camera)
   implementation(libs.mwdat.speech)
-  implementation(libs.mwdat.mockdevice)
 
   implementation(libs.anthropic.java)
 
   testImplementation(libs.junit)
+
+  // Simulated glasses for instrumented tests. Nothing in the app uses it, so it stays out of the
+  // APK, along with the DUMP permission and test server it would bring.
+  androidTestImplementation(libs.mwdat.mockdevice)
 }
