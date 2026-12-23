@@ -32,7 +32,9 @@ class AssistantService : Service() {
         buildNotification(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
     )
-    return START_STICKY
+    // Not sticky: if Android kills the process, a restarted service would show "Claude está
+    // ouvindo" with nothing listening. The wake phrase starts it again when it is needed.
+    return START_NOT_STICKY
   }
 
   private fun buildNotification(): Notification {
