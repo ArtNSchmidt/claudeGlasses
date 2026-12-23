@@ -6,7 +6,7 @@ composeBom = "2026.05.01"
 mwdat = "1.2.0"
 lifecycle = "2.10.0"
 coreKtx = "1.16.0"
-anthropic = "2.73.0"
+anthropic = "3.19.0"
 junit = "4.13.2"
 
 [libraries]

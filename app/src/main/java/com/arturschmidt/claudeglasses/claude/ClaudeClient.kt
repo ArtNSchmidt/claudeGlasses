@@ -105,11 +105,7 @@ class ClaudeClient(apiKey: String, private val tools: ToolRegistry = ToolRegistr
       }
 
       // Every tool_result for one assistant turn goes back in a single user message.
-      conversation.addRaw(
-          MessageParam.builder()
-              .role(MessageParam.Role.USER)
-              .contentOfBlockParams(results)
-              .build())
+      conversation.addRaw(MessageParam.ofUserOfContentBlockParams(results))
     }
     Log.w(TAG, "Tool loop hit $MAX_TOOL_ROUNDS rounds without settling")
     return spoken

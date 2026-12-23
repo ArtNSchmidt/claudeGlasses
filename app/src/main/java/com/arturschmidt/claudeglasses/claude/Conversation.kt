@@ -22,7 +22,7 @@ class Conversation(private val maxTurns: Int = 12) {
 
   @Synchronized
   fun addUserText(text: String) {
-    messages.add(MessageParam.builder().role(MessageParam.Role.USER).content(text).build())
+    messages.add(MessageParam.ofUser(text))
     trim()
   }
 
@@ -38,20 +38,17 @@ class Conversation(private val maxTurns: Int = 12) {
                     .build())
             .build()
     messages.add(
-        MessageParam.builder()
-            .role(MessageParam.Role.USER)
-            .contentOfBlockParams(
-                listOf(
-                    ContentBlockParam.ofImage(image),
-                    ContentBlockParam.ofText(TextBlockParam.builder().text(text).build())))
-            .build())
+        MessageParam.ofUserOfContentBlockParams(
+            listOf(
+                ContentBlockParam.ofImage(image),
+                ContentBlockParam.ofText(TextBlockParam.builder().text(text).build()))))
     trim()
   }
 
   @Synchronized
   fun addAssistantText(text: String) {
     if (text.isBlank()) return
-    messages.add(MessageParam.builder().role(MessageParam.Role.ASSISTANT).content(text).build())
+    messages.add(MessageParam.ofAssistant(text))
     trim()
   }
 
