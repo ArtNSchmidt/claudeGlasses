@@ -142,6 +142,27 @@ fun AssistantScreen(
   }
 }
 
+/** Shown until BLUETOOTH_CONNECT is granted; nothing can reach the glasses before that. */
+@Composable
+fun BluetoothPermissionScreen(onAllow: () -> Unit, onOpenSettings: () -> Unit) {
+  Scaffold(containerColor = Paper) { insets ->
+    Column(
+        modifier = Modifier.fillMaxSize().padding(insets).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      SetupCard(
+          title = "Permita dispositivos próximos",
+          body =
+              "O app usa o Bluetooth para falar com os óculos. Sem essa permissão ele não " +
+                  "consegue encontrá-los.",
+          actionLabel = "Permitir",
+          onAction = onAllow,
+      )
+      OutlinedButton(onClick = onOpenSettings) { Text("Abrir ajustes do app") }
+    }
+  }
+}
+
 @Composable
 private fun PhaseHeader(phase: AssistantPhase) {
   val (label, dot) =

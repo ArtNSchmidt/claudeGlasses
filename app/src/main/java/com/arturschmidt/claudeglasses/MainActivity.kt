@@ -3,15 +3,20 @@ package com.arturschmidt.claudeglasses
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arturschmidt.claudeglasses.assistant.AssistantEngine
 import com.arturschmidt.claudeglasses.ui.AssistantScreen
+import com.arturschmidt.claudeglasses.ui.BluetoothPermissionScreen
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
@@ -25,8 +30,12 @@ import com.meta.wearable.dat.core.voiceinvocations.isVoiceInvocationsIntent
  */
 class MainActivity : ComponentActivity() {
 
-  private val engine: AssistantEngine
-    get() = (application as ClaudeGlassesApp).engine
+  private val app: ClaudeGlassesApp
+    get() = application as ClaudeGlassesApp
+
+  /** Null until the Bluetooth grant lets the app start talking to the glasses. */
+  private val engine: AssistantEngine?
+    get() = app.engine.value
 
   /** The contract's result does not say which permission it answers, so remember it here. */
   private var requestedDevicePermission: Permission? = null
@@ -36,7 +45,8 @@ class MainActivity : ComponentActivity() {
         val permission = requestedDevicePermission
         requestedDevicePermission = null
         result.onSuccess { status ->
-          if (status == PermissionStatus.Granted) {
+          val engine = engine
+          if (status == PermissionStatus.Granted && engine != null) {
             permission?.let { engine.onPermissionGranted(it) }
             engine.wake()
           }
@@ -48,7 +58,11 @@ class MainActivity : ComponentActivity() {
 
   // The notification prompt waits for this one, so the two system dialogs never stack.
   private val bluetoothLauncher =
-      registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+      registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+          app.startWearables()
+          handleLaunch(intent)
+        }
         requestNotificationPermission()
       }
 
@@ -59,11 +73,20 @@ class MainActivity : ComponentActivity() {
     requestBluetoothPermission()
 
     setContent {
-      AssistantScreen(
-          engine = engine,
-          onRegister = { engine.startRegistration(this) },
-          onRequestPermission = ::requestDevicePermission,
-      )
+      val current by app.engine.collectAsStateWithLifecycle()
+      val started = current
+      if (started == null) {
+        BluetoothPermissionScreen(
+            onAllow = ::requestBluetoothPermission,
+            onOpenSettings = ::openAppSettings,
+        )
+      } else {
+        AssistantScreen(
+            engine = started,
+            onRegister = { started.startRegistration(this) },
+            onRequestPermission = ::requestDevicePermission,
+        )
+      }
     }
 
     handleLaunch(intent)
@@ -82,6 +105,7 @@ class MainActivity : ComponentActivity() {
    */
   private fun requestBluetoothPermission() {
     if (isGranted(Manifest.permission.BLUETOOTH_CONNECT)) {
+      app.startWearables()
       requestNotificationPermission()
     } else {
       bluetoothLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
@@ -95,6 +119,12 @@ class MainActivity : ComponentActivity() {
     ) {
       notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+  }
+
+  /** The way back after "Don't allow": Android stops showing the prompt after two refusals. */
+  private fun openAppSettings() {
+    startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
   }
 
   private fun isGranted(permission: String): Boolean =
@@ -111,7 +141,7 @@ class MainActivity : ComponentActivity() {
     // Only the SDK can tell a genuine Meta AI voice launch from any other intent; checking
     // extras by hand is explicitly not supported.
     if (intent != null && isVoiceInvocationsIntent(intent)) {
-      engine.wake()
+      engine?.wake()
     }
   }
 }

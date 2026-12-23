@@ -5,6 +5,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import com.arturschmidt.claudeglasses.assistant.AssistantEngine
 import com.arturschmidt.claudeglasses.assistant.AssistantPhase
 import com.arturschmidt.claudeglasses.assistant.Exchange
 import com.meta.wearable.dat.core.types.Permission
@@ -51,6 +52,9 @@ class AssistantEndToEndTest {
           .around(ActivityScenarioRule(MainActivity::class.java))
 
   private val app: ClaudeGlassesApp = ApplicationProvider.getApplicationContext()
+  // MainActivity starts it once the Bluetooth grant (applied by the rule above) is in place.
+  private val engine: AssistantEngine
+    get() = checkNotNull(app.engine.value) { "engine not started: Bluetooth grant missing?" }
   private val glasses: MockGlasses
     get() = pairedGlasses!!
 
@@ -61,7 +65,7 @@ class AssistantEndToEndTest {
   @Before
   fun putTheGlassesOn() {
     errorCollector =
-        CoroutineScope(Dispatchers.Default).launch { app.engine.errors.collect { appErrors += it } }
+        CoroutineScope(Dispatchers.Default).launch { engine.errors.collect { appErrors += it } }
     pairGlassesOnce()
     glasses.powerOn()
     glasses.unfold()
@@ -71,9 +75,9 @@ class AssistantEndToEndTest {
   @After
   fun takeTheGlassesOff() {
     // sleep() finishes asynchronously; the next test must start from a really idle engine.
-    app.engine.sleep()
+    engine.sleep()
     runBlocking { awaitPhase(AssistantPhase.IDLE) }
-    app.engine.clearConversation()
+    engine.clearConversation()
     errorCollector?.cancel()
   }
 
@@ -94,7 +98,7 @@ class AssistantEndToEndTest {
     ask("Valeu, Claude")
 
     awaitPhase(AssistantPhase.IDLE)
-    assertTrue(app.engine.transcript.value.none { !it.fromWearer })
+    assertTrue(engine.transcript.value.none { !it.fromWearer })
   }
 
   @Test
@@ -114,7 +118,7 @@ class AssistantEndToEndTest {
   }
 
   private suspend fun wakeAndAwaitListening() {
-    app.engine.wake()
+    engine.wake()
     awaitPhase(AssistantPhase.LISTENING)
     // LISTENING means start() was called; the simulated recognizer may still be spinning up.
     within("the simulated glasses to start listening") {
@@ -127,12 +131,12 @@ class AssistantEndToEndTest {
   }
 
   private suspend fun awaitPhase(phase: AssistantPhase) {
-    within("phase $phase") { app.engine.phase.first { it == phase } }
+    within("phase $phase") { engine.phase.first { it == phase } }
   }
 
   private suspend fun awaitTranscript(match: (Exchange) -> Boolean) {
     within("the expected transcript line") {
-      app.engine.transcript.first { lines -> lines.any(match) }
+      engine.transcript.first { lines -> lines.any(match) }
     }
   }
 
@@ -140,9 +144,9 @@ class AssistantEndToEndTest {
   private suspend fun within(waitingFor: String, block: suspend () -> Unit) {
     withTimeoutOrNull(TIMEOUT_MS) { block() } ?: fail(
         "Timed out waiting for $waitingFor. " +
-            "phase=${app.engine.phase.value}, " +
+            "phase=${engine.phase.value}, " +
             "glassesListening=${glasses.services.speech.isListening}, " +
-            "transcript=${app.engine.transcript.value}, " +
+            "transcript=${engine.transcript.value}, " +
             "appErrors=${appErrors.toList()}")
   }
 
