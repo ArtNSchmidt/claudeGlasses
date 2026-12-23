@@ -10,7 +10,7 @@ Um app Android que coloca o Claude dentro dos seus óculos. Você diz
          ↓
   (se a pergunta for visual)      foto da câmera dos óculos
          ↓
-  Messages API                    claude-opus-5, streaming
+  Messages API                    claude-opus-5-5, streaming
          ↓
   TTS do Android → A2DP           você ouve nas hastes
          ↓
@@ -30,7 +30,7 @@ falando com o Claude.
 
 | Limite | Consequência |
 |---|---|
-| Speech e Voice Invocations são **dev/beta only** | Não dá para publicar na Play Store. Roda no *seu* telefone, via release channel de desenvolvimento. |
+| Speech, Voice Invocations e foto são **experimentais** no SDK da Meta (ainda na 1.2.0, de dez/2026) | Não dá para publicar em canal de produção nem na Play Store. Roda no seu telefone e no de quem você adicionar como test user no release channel. |
 | A invocação não carrega o que você falou | "Hey Meta, start Claude" só abre o app. A pergunta vem depois, pelo ASR. Dois passos, não um. |
 | Um Web App em primeiro plano tem prioridade | Se houver um Web App aberto nos óculos, a Meta AI responde nele e não abre este app. |
 | Microfone fica aberto por tempo limitado | Depois de 25s sem fala, o app dorme. Proposital: microfone sempre aberto mandaria toda conversa ambiente para a API e torraria a bateria. |
@@ -110,58 +110,71 @@ A chave sai de <https://console.anthropic.com/settings/keys>.
 ./gradlew :app:installDebug
 ```
 
-Requer JDK 17+ (o JBR que vem com o Android Studio serve). O projeto usa
-**AGP 8.11.1 com Gradle 8.14.6** — esse par importa: Gradle 9.6+ removeu uma API interna da
-qual o AGP 8.x depende, e o build falha na hora.
+O projeto usa **AGP 8.11.1 com Gradle 8.14.6** — esse par importa: Gradle 9.6+ removeu uma API
+interna da qual o AGP 8.x depende, e o build falha na hora.
 
-**Sobre o tamanho.** O APK debug tem ~137 MB, quase tudo dex do SDK Java da Anthropic, que
+**JDK.** O Gradle 8.14 não roda no JDK 25, que é o que o Android Studio traz hoje. O arquivo
+`gradle/gradle-daemon-jvm.properties` pede um JDK 21 para o daemon, então o `gradlew` funciona
+com qualquer `JAVA_HOME`, desde que exista um JDK 21 instalado (o Android Studio baixa um em
+*Settings → Build Tools → Gradle → Gradle JDK*, ou use um Temurin 21).
+
+**Sobre o tamanho.** O APK debug tem ~136 MB, quase tudo dex do SDK Java da Anthropic, que
 não é minificado em debug. Instala e roda normalmente. O build release passa pelo R8 e cai
-para ~31 MB:
+para ~22 MB:
 
 ```bash
 ./gradlew :app:assembleRelease
 ```
 
-Esse APK sai sem assinatura. Para instalar no telefone você precisa de uma signing config —
-no dia a dia o debug resolve, e só vale assinar se o tamanho ou a performance de inicialização
-incomodarem.
+Sem configuração, esse APK sai sem assinatura e não instala. Para assinar, crie uma keystore uma
+vez e aponte para ela no `local.properties` (o `local.properties.example` tem o comando
+`keytool` e as quatro chaves `release_*`). A keystore e as senhas ficam fora do git; guarde
+uma cópia, porque sem ela você não consegue atualizar o app instalado.
 
 ## Parte 5 — Primeiro uso
 
-1. Abra o app no telefone. Toque em **Conectar** — isso abre o fluxo de registro no app
-   Meta AI. Volte quando terminar; o estado deve virar `REGISTERED`.
-2. Toque em **Acordar**. Se faltar permissão de microfone ou câmera, aparece um cartão com
+1. Abra o app no telefone e permita **dispositivos próximos** (Bluetooth) e notificações. Sem a
+   primeira, o app não conversa com os óculos.
+2. Toque em **Conectar** — isso abre o fluxo de registro no app Meta AI. Volte quando terminar;
+   o estado deve virar `REGISTERED`.
+3. Toque em **Acordar**. Se faltar permissão de microfone ou câmera, aparece um cartão com
    o botão para conceder (o fluxo acontece dentro do app Meta AI).
-3. Teste pelo telefone primeiro: com o estado em **Ouvindo**, fale e veja o texto parcial
+4. Teste pelo telefone primeiro: com o estado em **Ouvindo**, fale e veja o texto parcial
    aparecer na tela. Isso prova que o ASR dos óculos está chegando.
-4. Agora sem tocar em nada: **"Hey Meta, start Claude"**, espere o app acordar, e pergunte.
+5. Agora sem tocar em nada: **"Hey Meta, start Claude"**, espere o app acordar, e pergunte.
 
 ### Frases que acionam a câmera
 
 Perguntas visuais tiram uma foto antes de perguntar ao Claude. Os gatilhos estão em
-`VISION_CUES` no `AssistantEngine`:
+`VISION_CUES` no `UtteranceClassifier`:
 
 > "o que estou vendo", "o que é isso", "olha isso", "descreve", "leia isso",
 > "o que está escrito", "na minha frente", ...
 
 ### Como encerrar
 
-Diga "obrigado", "valeu", "tchau", "chega" ou "pode parar" — o app dorme na hora. Ou espere
+Diga "obrigado", "valeu", "tchau", "chega" ou "pode parar" — sozinhos ou com "ok", "muito",
+"Claude" em volta ("muito obrigado, Claude") — e o app dorme na hora. Uma pergunta que só
+termina numa dessas palavras ("a que horas o voo chega?") é respondida normalmente. Ou espere
 25 segundos em silêncio.
+
+Se os óculos forem dobrados, desligados ou saírem do alcance no meio da conversa, o app volta
+a dormir e avisa no telefone; a próxima "Hey Meta, start Claude" começa do zero.
 
 ---
 
 ## Arquitetura
 
 ```
-ClaudeGlassesApp          Wearables.initialize + sobe o stream de wake phrase
+ClaudeGlassesApp          composition root: Wearables.initialize, cria o engine e o Responder
   └── AssistantEngine     máquina de estados: IDLE → CONNECTING → LISTENING → THINKING → SPEAKING
-        ├── WearablesController     ciclo de vida da DeviceSession
+        ├── WearablesController     ciclo de vida da DeviceSession (e queda pelo lado dos óculos)
         ├── SpeechController        ASR + endpointing (junta finais, dispara após silêncio)
         ├── EyesController          foto sob demanda (Camera + Photo reaproveitados)
+        ├── UtteranceClassifier     "é pergunta visual?" / "é despedida?", sem acento
         ├── Speaker                 TTS via A2DP + barge-in
         ├── SentenceChunker         quebra o stream em frases faláveis
-        └── ClaudeClient            Messages API (SDK Java oficial)
+        └── Responder               porta; no app é o ClaudeClient (SDK Java 3.x, endpoint beta)
               └── Conversation      histórico, 12 turnos
 AssistantService          foreground service: mantém a sessão viva com o telefone no bolso
 ```
@@ -178,13 +191,18 @@ AssistantService          foreground service: mantém a sessão viva com o telef
   pergunta falada costuma vir em vários pedaços. O dispatch espera 1,1s de silêncio real.
 - **Camera e Photo ficam vivos entre capturas.** `Photo` é terminal depois de `stop()`, e
   recriar exigiria remover e re-adicionar a Camera — segundos a cada pergunta visual.
+- **Histórico cortado só entre turnos.** O Opus 5.5 amarra cada bloco de raciocínio ao histórico
+  que veio antes dele; cortar mensagens no meio de um turno com ferramentas faria a API recusar
+  a chamada seguinte. Por isso o corte acontece quando entra uma pergunta nova, e o raciocínio
+  de turnos encerrados é descartado.
 
 ## O que ajustar
 
 | Quero | Onde |
 |---|---|
-| Respostas mais longas / mais profundas | `ClaudeClient`: `MAX_TOKENS`, `OutputConfig.Effort` (hoje `LOW`, por latência) |
+| Respostas mais longas / mais profundas | `ClaudeClient`: `MAX_TOKENS`, `BetaOutputConfig.Effort` (hoje `LOW`, por latência) |
 | Mudar a personalidade / o idioma | `SystemPrompt.VOICE` |
+| Frases que tiram foto / que encerram | `UtteranceClassifier` (`VISION_CUES`, `DISMISSALS`, `FILLERS`) |
 | Janela de follow-up maior | `AssistantEngine.FOLLOW_UP_WINDOW_MS` |
 | Esperar mais antes de responder | `SpeechController.SILENCE_MS` |
 | Mais memória de conversa | `Conversation(maxTurns = ...)` |
@@ -193,7 +211,7 @@ AssistantService          foreground service: mantém a sessão viva com o telef
 
 ### Ligar as ferramentas
 
-`ToolRegistry` já está completo, só desligado. Em `AssistantEngine`:
+`ToolRegistry` já está completo, só desligado. Em `ClaudeGlassesApp.createResponder()`:
 
 ```kotlin
 ClaudeClient(BuildConfig.ANTHROPIC_API_KEY, ToolRegistry(enabled = true))
@@ -207,22 +225,43 @@ loop de tool use, que precisa da resposta inteira antes de saber se o Claude que
 algo. Você perde a reprodução frase a frase. Só vale quando uma ferramenta justifica a
 espera.
 
+## Testes
+
+```bash
+./gradlew :app:testDebugUnitTest           # JVM: frases, chunker, histórico, recusa
+./gradlew :app:connectedDebugAndroidTest   # emulador ou telefone, óculos simulados
+```
+
+Os testes instrumentados usam o **MockDeviceKit** da Meta: pareiam um Ray-Ban Meta simulado,
+colocam no rosto, injetam a fala nos "óculos" e conferem a resposta na transcrição. O Claude é
+trocado por um responder fixo (`TestClaudeGlassesApp`), então não precisam de rede nem de chave.
+Eles cobrem a pergunta respondida, a despedida e a volta depois que os óculos derrubam a sessão.
+
+O GitHub Actions roda tudo a cada push: testes unitários, APK debug (baixável como artefato),
+APK release com R8 e os testes instrumentados num emulador API 34.
+
 ## Custos
 
-`claude-opus-5` a US$ 5 / MTok de entrada e US$ 25 / MTok de saída. Uma pergunta falada
+`claude-opus-5-5` a US$ 4 / MTok de entrada e US$ 20 / MTok de saída. Uma pergunta falada
 típica com resposta curta fica na casa de poucos centavos de dólar; perguntas com foto
 custam mais, porque a imagem entra como tokens de entrada. O system prompt usa cache, então
 não é recobrado a cada turno da mesma conversa.
 
-Se quiser baratear, `claude-sonnet-5` é a troca óbvia — mude `MODEL` em `ClaudeClient`.
+Se quiser baratear, `claude-sonnet-5-5` (US$ 2 / US$ 10) é a troca óbvia — mude o `model(...)` em
+`ClaudeClient.buildParams`.
+
+Se o filtro de segurança do modelo recusar uma pergunta, a API refaz o pedido em outro modelo
+na mesma chamada (fallback do lado do servidor, beta). Se todos recusarem, você ouve "Essa eu
+prefiro não responder." em vez de silêncio.
 
 ## Quando não funcionar
 
 | Sintoma | Causa provável |
 |---|---|
+| O app diz para permitir dispositivos próximos | A permissão de Bluetooth foi negada. Ajustes do Android → Apps → Claude → Permissões |
 | "Hey Meta, start Claude" não abre nada | Nome do app no Dev Center diferente do que você fala; versão não criada; ou Web App em primeiro plano nos óculos |
 | Estado trava em `CONNECTING` | Óculos desconectados, dobrados, ou fora do Bluetooth |
-| Registro não completa | Developer Mode desligado no app Meta AI |
+| Registro não completa (estado fica em `REGISTERING`) | Developer Mode desligado no app Meta AI, pacote não cadastrado no projeto do Developer Center, ou o pedido não foi aprovado no Meta AI. Corrija, feche o app, abra e toque em **Conectar** de novo |
 | Ouço a resposta no telefone, não nos óculos | Óculos não são a saída de mídia ativa. `Speaker.isRoutedToBluetooth()` existe para checar |
 | O app responde a si mesmo | O mute durante a fala falhou — veja `SpeechController.setMuted` |
 | `SESSION_IDLE` ao adicionar capability | Capability adicionada antes de `DeviceSessionState.STARTED` |

@@ -32,7 +32,9 @@ class AssistantService : Service() {
         buildNotification(),
         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
     )
-    return START_STICKY
+    // Not sticky: if Android kills the process, a restarted service would show "Claude está
+    // ouvindo" with nothing listening. The wake phrase starts it again when it is needed.
+    return START_NOT_STICKY
   }
 
   private fun buildNotification(): Notification {
@@ -53,8 +55,8 @@ class AssistantService : Service() {
         )
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle("Claude esta ouvindo")
-        .setContentText("Fale pelos oculos. Toque para abrir.")
+        .setContentTitle("Claude está ouvindo")
+        .setContentText("Fale pelos óculos. Toque para abrir.")
         .setSmallIcon(android.R.drawable.ic_btn_speak_now)
         .setOngoing(true)
         .setContentIntent(open)

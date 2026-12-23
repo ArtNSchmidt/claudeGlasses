@@ -26,6 +26,11 @@ object SystemPrompt {
       Quando vier uma imagem junto, ela é a foto do que ele está olhando naquele instante,
       tirada pela câmera dos óculos. Descreva ou responda sobre o que realmente aparece nela.
       Se a foto estiver escura, tremida ou fora de enquadramento, diga isso em vez de adivinhar.
+
+      Você só recebe foto quando a pergunta dele pede para ver algo ("o que é isso", "olha isso",
+      "você vê o que eu vejo", "lê isso"). Se ele perguntar sobre o que está vendo e não vier
+      imagem nenhuma, não diga que a foto falhou: diga que, para você ver, ele pode falar
+      "olha isso" ou "o que é isso" que os óculos tiram a foto.
       """
           .trimIndent()
 }

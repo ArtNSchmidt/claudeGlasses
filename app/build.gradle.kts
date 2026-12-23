@@ -28,6 +28,9 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    // Swaps in a test Application whose Claude is a canned fake (see src/androidTest).
+    testInstrumentationRunner = "com.arturschmidt.claudeglasses.ClaudeGlassesTestRunner"
+
     // Meta Wearables Device Access Toolkit.
     // Developer Mode ignores attestation, so "0" is fine until the app ships.
     manifestPlaceholders["mwdat_application_id"] =
@@ -44,10 +47,25 @@ android {
     )
   }
 
+  // Release signing comes from local.properties, which git ignores. Without those four keys the
+  // release APK is still built (CI does exactly that, to check R8), just unsigned.
+  val releaseStoreFile = localProperties.getProperty("release_store_file")
+  if (releaseStoreFile != null) {
+    signingConfigs {
+      create("release") {
+        storeFile = rootDir.resolve(releaseStoreFile)
+        storePassword = localProperties.getProperty("release_store_password")
+        keyAlias = localProperties.getProperty("release_key_alias")
+        keyPassword = localProperties.getProperty("release_key_password")
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      if (releaseStoreFile != null) signingConfig = signingConfigs.getByName("release")
     }
   }
   compileOptions {
@@ -77,7 +95,17 @@ dependencies {
   implementation(libs.mwdat.core)
   implementation(libs.mwdat.camera)
   implementation(libs.mwdat.speech)
-  implementation(libs.mwdat.mockdevice)
 
   implementation(libs.anthropic.java)
+
+  testImplementation(libs.junit)
+  // Android's org.json is a stub in JVM unit tests; this is the real implementation.
+  testImplementation(libs.org.json)
+
+  // Simulated glasses for instrumented tests. Nothing in the app uses it, so it stays out of the
+  // APK, along with the DUMP permission and test server it would bring.
+  androidTestImplementation(libs.mwdat.mockdevice)
+  androidTestImplementation(libs.androidx.test.runner)
+  androidTestImplementation(libs.androidx.test.rules)
+  androidTestImplementation(libs.androidx.test.junit)
 }

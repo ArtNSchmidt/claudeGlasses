@@ -1,7 +1,7 @@
 package com.arturschmidt.claudeglasses.claude
 
 import com.anthropic.core.JsonValue
-import com.anthropic.models.messages.Tool
+import com.anthropic.models.beta.messages.BetaTool
 import java.time.LocalDateTime
 import java.time.format.TextStyle
 import java.util.Locale
@@ -40,23 +40,23 @@ class ToolRegistry(val enabled: Boolean = false, tools: List<LocalTool> = defaul
   fun find(name: String): LocalTool? = byName[name]
 
   /** Tool definitions in the shape the Messages API expects. */
-  fun definitions(): List<Tool> =
+  fun definitions(): List<BetaTool> =
       if (isEmpty()) emptyList()
       else
           byName.values.map { tool ->
             val properties =
-                Tool.InputSchema.Properties.builder()
+                BetaTool.InputSchema.Properties.builder()
                     .apply {
                       tool.properties.forEach { (key, schema) ->
                         putAdditionalProperty(key, JsonValue.from(schema))
                       }
                     }
                     .build()
-            Tool.builder()
+            BetaTool.builder()
                 .name(tool.name)
                 .description(tool.description)
                 .inputSchema(
-                    Tool.InputSchema.builder().properties(properties).required(tool.required).build())
+                    BetaTool.InputSchema.builder().properties(properties).required(tool.required).build())
                 .build()
           }
 

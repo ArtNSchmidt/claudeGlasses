@@ -1,7 +1,9 @@
 package com.arturschmidt.claudeglasses.wearables
 
+import android.content.Context
 import android.util.Log
 import com.meta.wearable.dat.core.session.DeviceSession
+import com.meta.wearable.dat.core.types.DatError
 import com.meta.wearable.dat.speech.Speech
 import com.meta.wearable.dat.speech.addSpeech
 import com.meta.wearable.dat.speech.removeSpeech
@@ -27,7 +29,10 @@ import kotlinx.coroutines.launch
  * and dispatched only after [SILENCE_MS] of real quiet, which is what separates "still talking"
  * from "done".
  */
-class SpeechController(private val scope: CoroutineScope) {
+class SpeechController(
+    private val scope: CoroutineScope,
+    private val appContext: Context,
+) {
 
   private val _state = MutableStateFlow(SpeechState.STOPPED)
   val state: StateFlow<SpeechState> = _state.asStateFlow()
@@ -42,6 +47,14 @@ class SpeechController(private val scope: CoroutineScope) {
 
   private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 4)
   val errors: SharedFlow<String> = _errors.asSharedFlow()
+
+  private val _listeningEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+  /**
+   * Fires when the glasses stop recognizing on their own. They cap a speech session (about 60 s
+   * on Ray-Ban Meta, seen as "Speech session completed" in the SDK log); after that the microphone
+   * is off and no transcription will come, however long the app keeps waiting.
+   */
+  val listeningEnded: SharedFlow<Unit> = _listeningEnded.asSharedFlow()
 
   private var speech: Speech? = null
   private val jobs = mutableListOf<Job>()
@@ -61,7 +74,7 @@ class SpeechController(private val scope: CoroutineScope) {
             .fold(
                 onSuccess = { it },
                 onFailure = { error, _ ->
-                  report("Nao consegui ativar o reconhecimento de voz: " + error.description)
+                  report(error, "Não consegui ativar o reconhecimento de voz")
                   null
                 }) ?: return false
 
@@ -72,12 +85,25 @@ class SpeechController(private val scope: CoroutineScope) {
             onResult(result.text, result.isFinal)
           }
         }
-    jobs += scope.launch { attached.state.collect { _state.value = it } }
-    jobs += scope.launch { attached.errors.collect { error -> error?.let { report(it.description) } } }
+    // detach() cancels this collector before stopping, so a STOPPED that reaches it after STARTED
+    // came from the glasses, not from us.
+    jobs +=
+        scope.launch {
+          var started = false
+          attached.state.collect { state ->
+            _state.value = state
+            if (state == SpeechState.STARTED) started = true
+            if (state == SpeechState.STOPPED && started) {
+              started = false
+              _listeningEnded.tryEmit(Unit)
+            }
+          }
+        }
+    jobs += scope.launch { attached.errors.collect { error -> error?.let { report(it) } } }
 
     speech = attached
     attached.start().onFailure { error, _ ->
-      report("O reconhecimento de voz nao iniciou: " + error.description)
+      report(error, "O reconhecimento de voz não iniciou")
     }
     return true
   }
@@ -97,14 +123,21 @@ class SpeechController(private val scope: CoroutineScope) {
     }
   }
 
-  fun detach(session: DeviceSession) {
+  /**
+   * Releases the capability. [session] is null when the device already ended the session: the
+   * capability died with it, but the local state still has to go, or the next [attach] would see a
+   * leftover [speech] and skip attaching to the new session.
+   */
+  fun detach(session: DeviceSession?) {
     endpointJob?.cancel()
     endpointJob = null
     jobs.forEach { it.cancel() }
     jobs.clear()
     speech?.stop()
     speech = null
-    runCatching { session.removeSpeech() }.onFailure { Log.w(TAG, "removeSpeech failed", it) }
+    if (session != null) {
+      runCatching { session.removeSpeech() }.onFailure { Log.w(TAG, "removeSpeech failed", it) }
+    }
     finals.setLength(0)
     _partial.value = ""
     _state.value = SpeechState.STOPPED
@@ -136,9 +169,11 @@ class SpeechController(private val scope: CoroutineScope) {
         }
   }
 
-  private fun report(message: String) {
-    Log.w(TAG, message)
-    _errors.tryEmit(message)
+  /** Logs the SDK's English description and shows the wearer the localized one. */
+  private fun report(error: DatError, prefix: String? = null) {
+    Log.w(TAG, listOfNotNull(prefix, error.description).joinToString(": "))
+    val shown = error.getLocalizedDescription(appContext)
+    _errors.tryEmit(if (prefix == null) shown else "$prefix: $shown")
   }
 
   private companion object {

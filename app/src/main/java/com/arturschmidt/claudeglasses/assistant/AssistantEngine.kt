@@ -1,15 +1,17 @@
 package com.arturschmidt.claudeglasses.assistant
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.util.Base64
 import android.util.Log
-import com.arturschmidt.claudeglasses.BuildConfig
+import androidx.core.content.ContextCompat
 import com.arturschmidt.claudeglasses.audio.SentenceChunker
 import com.arturschmidt.claudeglasses.audio.Speaker
-import com.arturschmidt.claudeglasses.claude.ClaudeClient
 import com.arturschmidt.claudeglasses.claude.Conversation
-import com.arturschmidt.claudeglasses.claude.ToolRegistry
+import com.arturschmidt.claudeglasses.claude.Responder
 import com.arturschmidt.claudeglasses.wearables.EyesController
+import com.arturschmidt.claudeglasses.wearables.PermissionCheck
 import com.arturschmidt.claudeglasses.wearables.SpeechController
 import com.arturschmidt.claudeglasses.wearables.VoiceInvocationController
 import com.arturschmidt.claudeglasses.wearables.WearablesController
@@ -52,23 +54,21 @@ data class Exchange(val fromWearer: Boolean, val text: String, val sawPhoto: Boo
  * Lives for the life of the process rather than the Activity, because the whole point is to work
  * with the phone in a pocket and the screen off.
  */
-class AssistantEngine(private val appContext: Context) {
+class AssistantEngine(
+    private val appContext: Context,
+    responderFactory: () -> Responder,
+) {
 
   private val scope = CoroutineScope(SupervisorJob())
 
-  private val wearables = WearablesController(scope)
-  private val speech = SpeechController(scope)
+  private val wearables = WearablesController(scope, appContext)
+  private val speech = SpeechController(scope, appContext)
   private val eyes = EyesController(scope)
   private val speaker = Speaker(appContext)
   private val conversation = Conversation()
   // Lazy so a missing key surfaces as a spoken error on the first question rather than as a
   // crash at process start, when nobody is looking at the phone.
-  private val claude by lazy {
-    check(BuildConfig.ANTHROPIC_API_KEY.isNotBlank()) {
-      "anthropic_api_key nao esta em local.properties"
-    }
-    ClaudeClient(BuildConfig.ANTHROPIC_API_KEY, ToolRegistry(enabled = false))
-  }
+  private val responder by lazy(responderFactory)
 
   private val voice = VoiceInvocationController(scope) { wake() }
 
@@ -89,14 +89,19 @@ class AssistantEngine(private val appContext: Context) {
   val devices = wearables.devices
   val sessionState = wearables.sessionState
   val partialTranscript = speech.partial
+  val glassesUpdateRequired = wearables.glassesUpdateRequired
 
   private var turnJob: Job? = null
+  /** Set when the glasses stop listening mid-reply; the turn then ends in sleep, not LISTENING. */
+  @Volatile private var glassesStoppedListening = false
   private var sleepJob: Job? = null
 
   init {
     scope.launch { speech.utterances.collect { onQuestion(it) } }
     scope.launch { speech.errors.collect { _errors.emit(it) } }
     scope.launch { wearables.errors.collect { _errors.emit(it) } }
+    scope.launch { wearables.sessionLost.collect { onSessionLost() } }
+    scope.launch { speech.listeningEnded.collect { onListeningEnded() } }
   }
 
   /** Call once the SDK is initialized. Safe to call again. */
@@ -104,6 +109,9 @@ class AssistantEngine(private val appContext: Context) {
 
   fun startRegistration(activity: android.app.Activity) = wearables.startRegistration(activity)
 
+  fun openGlassesAppUpdate(activity: android.app.Activity) = wearables.openGlassesAppUpdate(activity)
+
+  /** Clears the pending-permission prompt once [permission] is known to be granted. */
   fun onPermissionGranted(permission: Permission) {
     if (_missingPermission.value == permission) _missingPermission.value = null
   }
@@ -126,19 +134,25 @@ class AssistantEngine(private val appContext: Context) {
       return
     }
 
+    if (!hasBluetoothPermission()) {
+      // Starting the connectedDevice service without this grant throws on Android 14+.
+      _errors.tryEmit("Permita o acesso a dispositivos próximos (Bluetooth) ao abrir o app.")
+      return
+    }
+
     AssistantService.start(appContext)
     scope.launch {
       _phase.value = AssistantPhase.CONNECTING
-      if (!wearables.isGranted(Permission.MICROPHONE)) {
-        _missingPermission.value = Permission.MICROPHONE
-        _errors.emit("Falta a permissao de microfone no app Meta AI.")
+      val session = wearables.awaitStartedSession()
+      if (session == null) {
         _phase.value = AssistantPhase.IDLE
         return@launch
       }
 
-      val session = wearables.awaitStartedSession()
-      if (session == null) {
-        _phase.value = AssistantPhase.IDLE
+      // Only now: the SDK reads grants off the glasses, so with no session up the check fails
+      // instead of answering, and that failure used to read as "missing microphone permission".
+      if (!ensureGranted(Permission.MICROPHONE, "microfone")) {
+        sleep()
         return@launch
       }
 
@@ -148,6 +162,7 @@ class AssistantEngine(private val appContext: Context) {
         return@launch
       }
 
+      glassesStoppedListening = false
       speech.setMuted(false)
       _phase.value = AssistantPhase.LISTENING
       armSleepTimer()
@@ -160,11 +175,37 @@ class AssistantEngine(private val appContext: Context) {
     turnJob?.cancel()
     speaker.stop()
     scope.launch {
-      wearables.session.value?.let { speech.detach(it) }
+      speech.detach(wearables.session.value)
       eyes.release()
       wearables.stopSession()
       _phase.value = AssistantPhase.IDLE
       AssistantService.stop(appContext)
+    }
+  }
+
+  /**
+   * The glasses dropped the session mid-conversation. Go idle so the wake phrase starts clean.
+   * While CONNECTING, [wake] already handles the failure itself.
+   */
+  private suspend fun onSessionLost() {
+    if (_phase.value == AssistantPhase.IDLE || _phase.value == AssistantPhase.CONNECTING) return
+    _errors.emit("A conexão com os óculos caiu. Diga \"Hey Meta, start Claude\" para recomeçar.")
+    sleep()
+  }
+
+  /**
+   * The glasses ended speech recognition on their own. Staying in LISTENING would be a lie: the
+   * microphone is off, no question can arrive, and the wake phrase would be ignored because the
+   * engine believes it is already awake. So go to sleep - right away, or once the reply in flight
+   * has been spoken.
+   */
+  private fun onListeningEnded() {
+    when (_phase.value) {
+      AssistantPhase.LISTENING -> sleep()
+      AssistantPhase.THINKING,
+      AssistantPhase.SPEAKING -> glassesStoppedListening = true
+      AssistantPhase.IDLE,
+      AssistantPhase.CONNECTING -> Unit
     }
   }
 
@@ -183,7 +224,7 @@ class AssistantEngine(private val appContext: Context) {
   private fun onQuestion(question: String) {
     sleepJob?.cancel()
 
-    if (isDismissal(question)) {
+    if (UtteranceClassifier.isDismissal(question)) {
       append(Exchange(fromWearer = true, text = question))
       sleep()
       return
@@ -198,11 +239,14 @@ class AssistantEngine(private val appContext: Context) {
             // transcribes its own reply and answers itself.
             speech.setMuted(true)
 
-            val photo = if (wantsToSee(question)) capturePhoto() else null
+            val wantedPhoto = UtteranceClassifier.wantsToSee(question)
+            val photo = if (wantedPhoto) capturePhoto() else null
             append(Exchange(fromWearer = true, text = question, sawPhoto = photo != null))
 
             if (photo == null) {
-              conversation.addUserText(question)
+              // Say so, or Claude tells the wearer to ask for a photo they just asked for.
+              conversation.addUserText(
+                  if (wantedPhoto) "$question\n\n$PHOTO_FAILED_NOTE" else question)
             } else {
               conversation.addUserTextWithImage(
                   question, Base64.encodeToString(photo, Base64.NO_WRAP))
@@ -211,7 +255,7 @@ class AssistantEngine(private val appContext: Context) {
             val chunker = SentenceChunker()
             val spoken =
                 try {
-                  claude.reply(conversation) { delta ->
+                  responder.reply(conversation) { delta ->
                     chunker.push(delta).forEach { chunk ->
                       _phase.value = AssistantPhase.SPEAKING
                       speaker.enqueue(chunk)
@@ -224,11 +268,11 @@ class AssistantEngine(private val appContext: Context) {
                 } catch (error: Throwable) {
                   Log.e(TAG, "Claude call failed", error)
                   _errors.emit(error.message ?: "A chamada ao Claude falhou.")
-                  // Keep the history well formed: the user message is already in, so the turn
-                  // needs an assistant message or the next request sends two user turns in a row.
-                  val apology = "Desculpa, nao consegui responder agora."
-                  conversation.addAssistantText(apology)
-                  speaker.enqueue(apology)
+                  // Take the whole turn back: leaving the failed question in would send it again
+                  // with the next one, and if the API rejected its content (an unreadable image)
+                  // every later request would fail the same way.
+                  conversation.removeLastTurn()
+                  speaker.enqueue("Desculpa, não consegui responder agora.")
                   ""
                 }
 
@@ -239,8 +283,12 @@ class AssistantEngine(private val appContext: Context) {
             if (spoken.isNotBlank()) append(Exchange(fromWearer = false, text = spoken))
 
             awaitSilence()
-            _phase.value = AssistantPhase.LISTENING
-            armSleepTimer()
+            if (glassesStoppedListening) {
+              sleep()
+            } else {
+              _phase.value = AssistantPhase.LISTENING
+              armSleepTimer()
+            }
           } finally {
             // Also runs when the turn is cancelled mid-reply; without it the microphone would
             // stay muted and the assistant would go deaf until the next wake.
@@ -249,12 +297,34 @@ class AssistantEngine(private val appContext: Context) {
         }
   }
 
+  /**
+   * False only when Meta AI answers that [permission] is not granted; that raises the "Conceder"
+   * card. A check that cannot be read is not a refusal, so the turn goes ahead: if the grant really
+   * is missing, adding the capability fails with the SDK's own message.
+   */
+  private suspend fun ensureGranted(permission: Permission, label: String): Boolean =
+      when (val check = wearables.checkPermission(permission)) {
+        PermissionCheck.Granted -> {
+          onPermissionGranted(permission)
+          true
+        }
+        PermissionCheck.NotGranted -> {
+          _missingPermission.value = permission
+          _errors.emit("Falta a permissão de $label no app Meta AI.")
+          false
+        }
+        is PermissionCheck.Failed -> {
+          Log.w(TAG, "Could not read the $label grant, trying anyway: ${check.reason}")
+          true
+        }
+      }
+
+  private fun hasBluetoothPermission(): Boolean =
+      ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) ==
+          PackageManager.PERMISSION_GRANTED
+
   private suspend fun capturePhoto(): ByteArray? {
-    if (!wearables.isGranted(Permission.CAMERA)) {
-      _missingPermission.value = Permission.CAMERA
-      _errors.emit("Falta a permissao de camera no app Meta AI.")
-      return null
-    }
+    if (!ensureGranted(Permission.CAMERA, "câmera")) return null
     val session = wearables.session.value ?: return null
     return eyes.capture(session)
   }
@@ -279,16 +349,6 @@ class AssistantEngine(private val appContext: Context) {
     _transcript.value = (_transcript.value + exchange).takeLast(MAX_TRANSCRIPT_LINES)
   }
 
-  private fun wantsToSee(question: String): Boolean {
-    val normalized = question.lowercase()
-    return VISION_CUES.any { normalized.contains(it) }
-  }
-
-  private fun isDismissal(question: String): Boolean {
-    val normalized = question.lowercase().trim().trimEnd('.', '!', '?')
-    return DISMISSALS.any { normalized == it || normalized.endsWith(" $it") }
-  }
-
   private companion object {
     const val TAG = "AssistantEngine"
 
@@ -297,31 +357,6 @@ class AssistantEngine(private val appContext: Context) {
     const val MAX_SPEECH_MS = 90_000L
     const val MAX_TRANSCRIPT_LINES = 40
 
-    /** Phrases that mean "take a photo first and answer about it". */
-    val VISION_CUES =
-        listOf(
-            "o que estou vendo",
-            "o que eu estou vendo",
-            "o que e isso",
-            "que isso",
-            "olha isso",
-            "olhe isso",
-            "olha pra isso",
-            "veja isso",
-            "da uma olhada",
-            "descreve",
-            "descreva",
-            "le isso",
-            "leia isso",
-            "esta escrito",
-            "ta escrito",
-            "na minha frente",
-            "what am i looking at",
-            "look at this",
-            "read this",
-        )
-
-    val DISMISSALS =
-        listOf("obrigado", "obrigada", "valeu", "tchau", "chega", "pode parar", "para", "cancela")
+    const val PHOTO_FAILED_NOTE = "(Os óculos tentaram tirar a foto, mas ela não chegou.)"
   }
 }
