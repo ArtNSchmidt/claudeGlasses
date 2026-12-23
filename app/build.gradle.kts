@@ -47,10 +47,25 @@ android {
     )
   }
 
+  // Release signing comes from local.properties, which git ignores. Without those four keys the
+  // release APK is still built (CI does exactly that, to check R8), just unsigned.
+  val releaseStoreFile = localProperties.getProperty("release_store_file")
+  if (releaseStoreFile != null) {
+    signingConfigs {
+      create("release") {
+        storeFile = rootDir.resolve(releaseStoreFile)
+        storePassword = localProperties.getProperty("release_store_password")
+        keyAlias = localProperties.getProperty("release_key_alias")
+        keyPassword = localProperties.getProperty("release_key_password")
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      if (releaseStoreFile != null) signingConfig = signingConfigs.getByName("release")
     }
   }
   compileOptions {
